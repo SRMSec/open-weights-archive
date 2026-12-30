@@ -1008,7 +1008,7 @@ def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=
     budget = memory_budget(memory_gb)
     publishers = config["publishers"]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        lists = list(pool.map(lambda p: list_models(refresh, author=p, sort="downloads", limit=200), publishers))
+        lists = list(pool.map(lambda p: list_models(refresh, author=p, sort="downloads", limit=500), publishers))
         best = {}
         for found in lists:
             local = {}
