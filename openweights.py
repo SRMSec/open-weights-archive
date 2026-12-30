@@ -1036,6 +1036,7 @@ BENCHMARKS = {
 SIZE_TOKEN = re.compile(r"[ae]?\d+(\.\d+)?[bm]")
 NOISE = {"it", "instruct", "mtp", "qat", "bf16", "fp8", "nvfp4", "max", "xhigh", "high", "thinking", "non", "instant"}
 _boards = {}            # what Arena answered in this run
+_unread = set()         # sources of quality that could not be read in this run
 
 
 def name_key(name, sizes=True):
@@ -1047,21 +1048,33 @@ def name_key(name, sizes=True):
     return "".join(w for w in words if sizes or not SIZE_TOKEN.fullmatch(w))
 
 
+def sane(value, low, high):
+    """These figures come from other people: only a normal number inside the range counts."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and low < value <= high
+
+
 def arena_board(kind, refresh=False):
     """Ratings of the open models in one Arena leaderboard, or nothing if it cannot be read in full."""
     if kind not in _boards:
-        board, start, total = {}, 0, 1
+        board, rows, total = {}, 0, 1
         try:
-            while start < total:
+            while rows < total:
+                if "arena" in _unread:
+                    raise AppError("")             # it has just failed: do not wait for it again
                 query = {"dataset": "lmarena-ai/leaderboard-dataset", "config": BOARDS[kind], "split": "latest",
-                         "where": "\"category\"='overall' AND \"license\"<>'Proprietary'", "offset": start, "length": 100}
+                         "where": "\"category\"='overall' AND \"license\"<>'Proprietary'", "offset": rows, "length": 100}
                 page = fetch_json(f"{ARENA}?{urllib.parse.urlencode(query)}", refresh=refresh, optional=True)
-                total, start = int(page["num_rows_total"]), start + 100
+                total = page["num_rows_total"]
+                if page.get("partial") or not page["rows"] or not sane(total, 0, 5000):
+                    raise ValueError
+                rows += len(page["rows"])
                 for row in (r["row"] for r in page["rows"]):
-                    key = name_key(row["model_name"])
-                    board[key] = max(board.get(key, 0), float(row["rating"]))
-        except (AppError, KeyError, TypeError, ValueError):
+                    if isinstance(row["model_name"], str) and sane(row["rating"], 0, 5000):
+                        key = name_key(row["model_name"])
+                        board[key] = max(board.get(key, 0), row["rating"])
+        except (AppError, AttributeError, KeyError, TypeError, ValueError):
             board = {}
+            _unread.add("arena")
         _boards[kind] = board
     return _boards[kind]
 
@@ -1076,11 +1089,10 @@ def reported_results(lab, refresh=False):
             for result in model.get("evalResults") or []:
                 data = result.get("data") or {}
                 name, value = str((data.get("dataset") or {}).get("id")).lower(), data.get("value")
-                if name in BENCHMARKS and isinstance(value, (int, float)):
-                    value = value * 100 if 0 < value <= 1 else value
+                if name in BENCHMARKS and sane(value, 1, 100):     # up to 1 it could be a fraction or a percentage
                     results[name] = min(value, results.get(name, value))     # the most cautious one
     except (AppError, AttributeError, KeyError, TypeError):
-        pass
+        _unread.add(lab)
     return found
 
 
@@ -1998,7 +2010,7 @@ def print_plan(picks, total, budget):
             known = [(n, quality_text(p["model"])) for n, p in enumerate(picks, 1) if "rated" in p.get("model", {})]
             print("\n" + t("h_quality") + ": " + ", ".join(f"#{n} {text}" for n, text in known if text != "-"))
         print("\n".join(dim(line) for line in t("q_note").split("\n")))
-        if not all(_boards.values()):
+        if "arena" in _unread:
             print(yellow(t("q_missing")))
     print("\n" + t("plan_total", size=human(total), budget=human(budget)))
 
@@ -2140,7 +2152,7 @@ def renew(config, budget, ask):
     empty = Library(app_dir("cache") / "no-archive")
     empty.declined = library.declined
     ideal = plan(config, budget, empty, software=False)
-    if config["prefer"] == "quality" and not all(_boards.values()):
+    if config["prefer"] == "quality" and _unread:
         return good                          # with part of the data missing, better not to replace anything
     for pick, key in superseded(library, ideal, config):
         library = Library(config.folder)

@@ -578,19 +578,40 @@ class QualityTests(Base):
         one, two = self.rate(models, **boards, code=True)
         self.assertGreater(two, one)
 
-    def test_unreadable_sites_are_not_an_error(self):
-        half = {"num_rows_total": 150, "rows": [{"row": {"model_name": "a", "rating": 1}}]}
-        for answers in (ow.HttpError("x"), [half, ow.HttpError("x")], [{"error": "x"}], [[]]):
-            with mock.patch.object(ow, "_boards", {}), mock.patch.object(ow, "fetch_json", side_effect=answers):
-                self.assertEqual(ow.arena_board("chat"), {})             # half a leaderboard would mislead
-        for answers in (ow.HttpError("x"), [{"error": "x"}], [[{"id": "a/b", "evalResults": [{"error": "x"}, {"data": {"value": 1}}]}]]):
-            with mock.patch.object(ow, "fetch_json", side_effect=answers):
-                self.assertFalse(any(ow.reported_results("a").values()))
+    def board(self, *answers):
+        with mock.patch.object(ow, "_boards", {}), mock.patch.object(ow, "_unread", set()) as unread, \
+                mock.patch.object(ow, "fetch_json", side_effect=answers) as fetch:
+            return ow.arena_board("chat"), ow.arena_board("code") if unread else None, bool(unread), fetch.call_count
 
-    def test_nothing_is_replaced_without_arena(self):
+    def test_unreadable_sites_are_not_an_error(self):
+        def page(total, *rows, **more):
+            return {"num_rows_total": total, "rows": [{"row": {"model_name": n, "rating": r}} for n, r in rows], **more}
+        self.assertEqual(self.board(page(2, ("a", 1500)), page(2, ("b", 1400))), ({"a": 1500, "b": 1400}, None, False, 2))
+        for answers in ([ow.HttpError("x")], [page(2, ("a", 1)), ow.HttpError("x")], [{"error": "x"}], [[]], [page(2, ("a", 1)), page(2)],
+                        [page(1, ("a", 1), partial=True)], [page(float("inf"), ("a", 1))], [page(10 ** 9, ("a", 1))]):
+            # Half a leaderboard would mislead, and a site that has just failed is not asked again.
+            self.assertEqual(self.board(*answers), ({}, {}, True, len(answers)))
+        odd = [(None, 1), (7, 1), ("a", None), ("b", 1e6), ("c", float("nan")), ("d", float("inf")), ("e", 10 ** 400), ("f", 1300)]
+        self.assertEqual(self.board(page(len(odd), *odd))[0], {"f": 1300})
+        for answers, failed in ((ow.HttpError("x"), True), ([{"error": "x"}], True), ([[{"id": "a/b", "evalResults": [{"error": "x"}]}]], False)):
+            with mock.patch.object(ow, "_unread", set()) as unread, mock.patch.object(ow, "fetch_json", side_effect=answers):
+                self.assertFalse(any(ow.reported_results("a").values()))
+                self.assertEqual(bool(unread), failed)
+
+    def test_absurd_benchmarks_are_ignored(self):
+        def results(value):
+            return [{"id": "a/b", "evalResults": [{"data": {"dataset": {"id": "cais/hle"}, "value": value}}]}]
+        for value in (1e6, -1e6, 10 ** 400, float("nan"), float("inf"), "90", True, None, 0.7):
+            with mock.patch.object(ow, "fetch_json", return_value=results(value)):
+                self.assertEqual(ow.reported_results("a"), {"a/b": {}}, value)
+        with mock.patch.object(ow, "fetch_json", return_value=results(62.5)):
+            self.assertEqual(ow.reported_results("a"), {"a/b": {"cais/hle": 62.5}})
+
+    def test_nothing_is_replaced_if_a_source_of_quality_failed(self):
         with mock.patch.object(ow, "plan", return_value=[]), mock.patch.object(ow, "superseded", return_value=[]) as superseded:
-            for boards, calls in (({"chat": {}, "code": {"a": 1}}, 0), ({"chat": {"a": 1}, "code": {"a": 1}}, 1)):
-                with mock.patch.object(ow, "_boards", boards):
+            for unread, prefer, calls in (({"arena"}, "quality", 0), ({"qwen"}, "quality", 0), ({"qwen"}, "popularity", 1), (set(), "quality", 2)):
+                self.config.override["prefer"] = prefer
+                with mock.patch.object(ow, "_unread", unread):
                     ow.renew(self.config, 1e12, ask=False)
                 self.assertEqual(superseded.call_count, calls)
 
