@@ -793,6 +793,7 @@ def explain(error, url, repo=""):
 
 
 _refreshed = set()      # addresses already asked for in this run
+_reached = set()        # sites that have answered in this run
 
 
 def fetch(url, repo="", refresh=False):
@@ -805,14 +806,23 @@ def fetch(url, repo="", refresh=False):
             return cached.read_text(encoding="utf-8")
     except OSError:
         pass
-    try:
-        with open_url(url) as response:
-            body = response.read().decode("utf-8")
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        problem = explain(error, url, repo)
+    host = urllib.parse.urlsplit(url).netloc
+    for wait in (1, 3, None):
+        try:
+            with open_url(url) as response:
+                body = response.read().decode("utf-8")
+            _reached.add(host)
+            break
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            problem = explain(error, url, repo)
         if problem.limited and cached.exists():      # better an old answer than none
             return cached.read_text(encoding="utf-8")
-        raise problem from None
+        # Try again after a brief failure, but do not make people wait when there is no connection.
+        if wait is None or host not in _reached or 0 < problem.code < 500:
+            if not problem.code:
+                _reached.discard(host)
+            raise problem
+        time.sleep(wait)
     try:
         cached.parent.mkdir(parents=True, exist_ok=True)
         tmp = cached.with_suffix(f".{os.getpid()}.tmp")

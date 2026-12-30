@@ -2,6 +2,7 @@
 
 import hashlib
 import http.server
+import io
 import os
 import re
 import socketserver
@@ -827,6 +828,31 @@ class PlanTests(Base):
             self.assertEqual(ow.parse_size(text), size)
         for bad in ("", "0", "x", "-5", "5 KB"):
             self.assertIsNone(ow.parse_size(bad), bad)
+
+
+class FetchTests(Base):
+    asked = 0
+
+    def fetch(self, *answers):
+        self.asked += 1                 # a new address each time, so that the cache does not answer
+        answers = [io.BytesIO(a) if isinstance(a, bytes) else a for a in answers]
+        with mock.patch.object(ow, "open_url", side_effect=answers) as opened:
+            try:
+                return ow.fetch(f"https://x.test/{self.asked}", refresh=True), opened.call_count
+            except ow.HttpError as error:
+                return error.code, opened.call_count
+
+    def test_brief_failures_are_retried(self):
+        def broken(code):
+            return ow.urllib.error.HTTPError("https://x.test", code, "", {}, io.BytesIO())
+        with mock.patch.object(ow, "_reached", set()), mock.patch.object(ow, "_refreshed", set()):
+            self.assertEqual(self.fetch(OSError()), (0, 1))                          # no connection: say it now
+            self.assertEqual(self.fetch(b"a"), ("a", 1))
+            self.assertEqual(self.fetch(OSError(), broken(502), b"b"), ("b", 3))
+            self.assertEqual(self.fetch(broken(404)), (404, 1))
+            self.assertEqual(self.fetch(broken(429)), (429, 1))
+            self.assertEqual(self.fetch(OSError(), OSError(), OSError()), (0, 3))
+            self.assertEqual(self.fetch(OSError()), (0, 1))
 
 
 class EngineTests(Base):
