@@ -1,0 +1,600 @@
+"""Tests that need no internet: a small local server plays the part of the real ones."""
+
+import hashlib
+import http.server
+import os
+import re
+import socketserver
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import openweights as ow  # noqa: E402
+
+DATA = os.urandom(3 * 1024 * 1024 + 17)
+SHA = hashlib.sha256(DATA).hexdigest()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    seen = []
+    drops = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        cls = type(self)
+        cls.seen.append((self.path, dict(self.headers)))
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/file")
+            self.end_headers()
+            return
+        if self.path == "/missing":
+            self.send_error(404)
+            return
+        start = 0
+        wanted = re.match(r"bytes=(\d+)-", self.headers.get("Range", ""))
+        if wanted and self.path != "/no-range":
+            start = int(wanted.group(1))
+            self.send_response(206)
+        else:
+            self.send_response(200)
+        body = DATA[start:]
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if cls.drops > 0:                       # cut the connection halfway
+            cls.drops -= 1
+            body = body[:len(body) // 2]
+        self.wfile.write(body)
+        self.close_connection = True
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def server_bind(self):                      # the original looks up the host name, which can be slow
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        for patch in (mock.patch.dict(os.environ, {"OPENWEIGHTS_HOME": str(self.root / "home"), "HF_TOKEN": ""}),
+                      mock.patch.object(ow.time, "sleep"), mock.patch("builtins.print")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        ow.set_language("en")
+        self.config = ow.Config()
+        self.config.override = {"folder": str(self.root / "archive"), "keep_free_gb": 0}
+
+
+class DownloadTests(Base):
+    def setUp(self):
+        super().setUp()
+        Handler.seen, Handler.drops = [], 0
+        self.server = Server(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        patch = mock.patch.object(ow, "SOURCES", (*ow.SOURCES, self.url))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.target = self.root / "archive" / "models" / "a" / "b" / "file.gguf"
+
+    def item(self, path="/file", sha=SHA, size=len(DATA)):
+        return {"path": "models/a/b/file.gguf", "size": size, "sha256": sha, "url": self.url + path}
+
+    def test_download_and_skip_when_complete(self):
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+        requests = len(Handler.seen)
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+        self.assertEqual(len(Handler.seen), requests)
+
+    def test_resume_partial_file(self):
+        self.target.parent.mkdir(parents=True)
+        ow.part_path(self.target).write_bytes(DATA[:1000])
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+        self.assertEqual(Handler.seen[0][1]["Range"], "bytes=1000-")
+        self.assertEqual(self.target.read_bytes(), DATA)
+
+    def test_server_without_range_support(self):
+        self.target.parent.mkdir(parents=True)
+        ow.part_path(self.target).write_bytes(DATA[:1000])
+        self.assertTrue(ow.download([self.item("/no-range")], self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+
+    def test_dropped_connections_are_resumed(self):
+        Handler.drops = 3
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertEqual(len(Handler.seen), 4)
+
+    def test_wrong_checksum_is_discarded_and_stays_pending(self):
+        self.assertFalse(ow.download([self.item(sha="0" * 64)], self.config, ask=False))
+        self.assertFalse(self.target.exists())
+        self.assertFalse(ow.part_path(self.target).exists())
+        self.assertEqual(len(ow.Library(self.config.folder).pending()), 1)
+
+    def test_missing_file_is_not_retried(self):
+        self.assertFalse(ow.download([self.item("/missing")], self.config, ask=False))
+        self.assertEqual(len(Handler.seen), 1)
+
+    def test_partial_of_another_version_is_discarded(self):
+        ow.Library(self.config.folder).add([self.item(sha="1" * 64)])
+        self.target.parent.mkdir(parents=True)
+        ow.part_path(self.target).write_bytes(b"old" * 100)
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+
+    def test_local_write_error_is_not_retried(self):
+        ow.part_path(self.target).mkdir(parents=True)
+        self.assertFalse(ow.download([self.item(size=10 ** 7)], self.config, ask=False))
+        self.assertEqual(Handler.seen, [])
+
+    def test_deleted_files_are_not_pending(self):
+        ow.download([self.item()], self.config, ask=False)
+        self.target.unlink()
+        self.assertEqual(ow.Library(self.config.folder).pending(), [])
+
+    def test_small_files_are_checked_with_their_git_hash(self):
+        good = hashlib.sha1(b"blob %d\0" % len(DATA) + DATA).hexdigest()
+        self.assertFalse(ow.download([{**self.item(sha=None), "git": "0" * 40}], self.config, ask=False))
+        self.assertTrue(ow.download([{**self.item(sha=None), "git": good}], self.config, ask=False))
+        self.assertEqual(ow.Library(self.config.folder).files["models/a/b/file.gguf"]["sha256"], SHA)
+
+    def test_second_copy_repairs_damage(self):
+        ow.download([self.item()], self.config, ask=False, models={"m@Q4": record("m", ["models/a/b/file.gguf"])})
+        second = self.root / "second"
+        self.assertTrue(ow.sync(self.config.folder, second, self.config, ask=False))
+        self.assertEqual(list(ow.Library(second).models), ["m@Q4"])
+        self.target.write_bytes(b"x" + DATA[1:])
+        self.assertFalse(ow.verify(self.config))
+        self.assertTrue(ow.sync(second, self.config.folder, self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertTrue(ow.verify(self.config))
+
+    def test_damaged_source_is_not_copied(self):
+        ow.download([self.item()], self.config, ask=False)
+        self.target.write_bytes(b"x" + DATA[1:])
+        self.assertFalse(ow.sync(self.config.folder, self.root / "second", self.config, ask=False))
+        self.assertFalse((self.root / "second" / "models" / "a" / "b" / "file.gguf").exists())
+
+    def two_files(self):
+        """An archive with a model made of two parts."""
+        items = [self.item(), {**self.item(), "path": "models/a/b/two.gguf"}]
+        files = [i["path"] for i in items]
+        self.assertTrue(ow.download(items, self.config, ask=False, models={"m": record("m", files)}))
+        return self.target, self.target.with_name("two.gguf")
+
+    def test_incomplete_copy_is_never_reported_as_good(self):
+        _, two = self.two_files()
+        two.write_bytes(b"x" + DATA[1:])
+        self.assertFalse(ow.verify(self.config))
+        second = self.root / "second"
+        self.assertFalse(ow.sync(self.config.folder, second, self.config, ask=False))
+        self.config.override["folder"] = str(second)
+        self.assertFalse(ow.verify(self.config))
+        with self.assertRaises(ow.AppError):
+            ow.usable_models(ow.Library(second))
+        self.assertNotIn("two.gguf", (second / ow.INDEX).read_text(encoding="utf-8"))
+
+    def test_interrupted_copy_knows_what_it_lacks(self):
+        self.two_files()
+        second, real, calls = self.root / "second", ow.copy_file, []
+
+        def interrupted(*args):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real(*args)
+        with mock.patch.object(ow, "copy_file", interrupted):
+            self.assertFalse(ow.sync(self.config.folder, second, self.config, ask=False))
+        self.assertEqual(len(ow.Library(second).pending()), 1)
+        self.assertTrue(ow.sync(self.config.folder, second, self.config, ask=False))
+        self.config.override["folder"] = str(second)
+        self.assertTrue(ow.verify(self.config))
+
+    def test_files_missing_from_the_record_are_noticed(self):
+        self.two_files()
+        library = ow.Library(self.config.folder)
+        del library.files["models/a/b/two.gguf"]
+        library.save()
+        self.assertFalse(ow.verify(self.config))
+
+    def test_unreadable_file_does_not_stop_the_check(self):
+        one, two = self.two_files()
+        real = ow.hash_file
+
+        def broken(path, digest):
+            if path == one:
+                raise OSError("bad sector")
+            return real(path, digest)
+        two.write_bytes(b"x" + DATA[1:])
+        with mock.patch.object(ow, "hash_file", broken):
+            self.assertFalse(ow.verify(self.config))
+        self.assertEqual(len(ow.Library(self.config.folder).pending()), 2)
+
+    def test_a_file_that_can_be_read_again_is_good_again(self):
+        self.two_files()
+        with mock.patch.object(ow, "hash_file", side_effect=OSError("loose cable")):
+            self.assertFalse(ow.verify(self.config))
+        self.assertEqual(len(ow.Library(self.config.folder).pending()), 2)
+        self.assertTrue(ow.verify(self.config))
+        self.assertEqual(len(ow.usable_models(ow.Library(self.config.folder))), 1)
+
+    def test_invalid_entries_are_kept_and_reported(self):
+        self.two_files()
+        path = self.config.folder / ow.MANIFEST
+        data = ow.read_json(path, {})
+        data["files"]["models/a/b/two.gguf"]["url"] = "https://example.com/x"
+        data["models"]["other"] = {"name": "x"}
+        ow.write_json(path, data)
+        ow.Library(self.config.folder).save()
+        ow.write_index(ow.Library(self.config.folder))
+        self.assertEqual(ow.Library(self.config.folder).ignored, 2)
+        self.assertFalse(ow.verify(self.config))
+        self.assertFalse(ow.sync(self.config.folder, self.root / "second", self.config, ask=False))
+
+    def test_failed_restore_leaves_a_partial_download_alone(self):
+        self.two_files()
+        second = self.root / "second"
+        ow.sync(self.config.folder, second, self.config, ask=False)
+        self.target.unlink()
+        ow.part_path(self.target).write_bytes(DATA[:1000])
+        (second / "models" / "a" / "b" / "file.gguf").write_bytes(b"x" + DATA[1:])
+        self.assertFalse(ow.sync(second, self.config.folder, self.config, ask=False))
+        self.assertEqual(ow.part_path(self.target).read_bytes(), DATA[:1000])
+
+    def test_damaged_record_uses_the_backup_and_is_never_overwritten(self):
+        self.two_files()
+        library = ow.Library(self.config.folder)
+        library.path.write_text("")
+        again = ow.Library(self.config.folder)
+        self.assertEqual(again.files, library.files)
+        self.assertEqual(again.pending(), [])
+        library.backup.write_text("{")
+        for action in (lambda: ow.verify(self.config), lambda: ow.download([self.item()], self.config, ask=False)):
+            with self.assertRaises(ow.AppError):
+                action()
+        self.assertEqual(library.path.read_text(), "")
+
+    def test_verify_fails_without_an_archive(self):
+        with self.assertRaises(ow.AppError):
+            ow.verify(self.config)
+
+    def test_archived_files_are_never_overwritten(self):
+        ow.download([self.item()], self.config, ask=False)
+        changed = self.item(sha="1" * 64)
+        self.assertTrue(ow.download([changed], self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertTrue(ow.verify(self.config))
+
+    def test_copies_with_different_versions_are_not_mixed(self):
+        self.two_files()
+        second = self.root / "second"
+        ow.sync(self.config.folder, second, self.config, ask=False)
+        library = ow.Library(second)
+        library.files["models/a/b/two.gguf"]["sha256"] = "2" * 64
+        library.save()
+        self.target.with_name("two.gguf").unlink()
+        self.assertFalse(ow.sync(second, self.config.folder, self.config, ask=False))
+        self.assertFalse(self.target.with_name("two.gguf").exists())
+
+    def test_only_one_instance_at_a_time(self):
+        with ow.lock(self.config.folder):
+            ow._locked.clear()                 # as another process would see it
+            with self.assertRaises(ow.AppError):
+                ow.download([self.item()], self.config, ask=False)
+        self.assertTrue(ow.download([self.item()], self.config, ask=False))
+
+    def test_large_files_are_refused_on_fat32(self):
+        with mock.patch.object(ow, "is_fat", return_value=True), mock.patch.object(ow, "free_bytes", return_value=1e13):
+            with self.assertRaises(ow.AppError):
+                ow.download([self.item(size=5 * 10 ** 9)], self.config, ask=False)
+        self.assertEqual(Handler.seen, [])
+
+    def test_archive_explains_itself(self):
+        name = "<script>x</script>"
+        ow.download([self.item()], self.config, ask=False, models={"m@Q4": record(name, ["models/a/b/file.gguf"])})
+        page = (self.config.folder / ow.INDEX).read_text(encoding="utf-8")
+        self.assertNotIn("<script>", page)
+        self.assertIn("models/a/b/file.gguf", page)
+        self.assertNotIn(str(self.root), page)          # it must keep working in another place
+        self.assertEqual((self.config.folder / "SHA256SUMS").read_text(), f"{SHA}  models/a/b/file.gguf\n")
+        copy = self.config.folder / "openweights.py"
+        with mock.patch.object(ow, "__file__", str(copy)):
+            self.assertEqual(ow.Config().folder, self.config.folder)
+
+    def test_delete_keeps_shared_files(self):
+        ow.download([self.item()], self.config, ask=False,
+                    models={"a": record("a", ["models/a/b/file.gguf"]), "b": record("b", ["models/a/b/file.gguf"])})
+        library = ow.Library(self.config.folder)
+        library.delete(["a"])
+        self.assertTrue(self.target.exists())
+        library.delete(["b"])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(ow.Library(self.config.folder).files, {})
+
+    def test_not_enough_space(self):
+        with self.assertRaises(ow.AppError):
+            ow.download([self.item(size=10 ** 18)], self.config, ask=False)
+        self.assertEqual(Handler.seen, [])
+
+    def test_verify_detects_damage(self):
+        ow.download([self.item()], self.config, ask=False)
+        self.assertTrue(ow.verify(self.config))
+        self.target.write_bytes(b"x" + DATA[1:])
+        self.assertFalse(ow.verify(self.config))
+        self.assertFalse(ow.verify(self.config))        # still reported the second time
+        self.assertTrue(ow.resume(self.config, ask=False))
+        self.assertEqual(self.target.read_bytes(), DATA)
+
+    def test_token_is_not_sent_to_another_host(self):
+        request = urllib.request.Request(self.url + "/redirect", headers={"Authorization": "Bearer secret"})
+        ow.OPENER.open(request).read()
+        self.assertIn("Authorization", Handler.seen[0][1])
+        self.assertNotIn("Authorization", Handler.seen[1][1])
+
+    def test_token_only_goes_to_hugging_face(self):
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "secret"}):
+            ow.open_url(self.url + "/file").read()
+        self.assertNotIn("Authorization", Handler.seen[0][1])
+
+
+def record(name, files):
+    return {"name": name, "repo": "org/" + name, "kind": "chat", "version": "Q4", "license": "mit", "family": name,
+            "lab": "org", "memory": 10, "role": ["r_manual", {}], "main": files[0], "vision": None, "files": files}
+
+
+def candidate(name, lab, size, downloads=10 ** 6):
+    """A model as the catalog returns it, with a single version."""
+    model = ow.to_model({"id": f"{lab}/{name}", "downloads": downloads, "gguf": {"total": size / 0.6}})
+    tree = [entry(f"{name}-Q4_K_M.gguf", int(size), name), {"type": "file", "path": "LICENSE", "size": 5, "oid": "a" * 40}]
+    model["variants"], model["mmproj"] = ow.parse_variants(tree)
+    model["files"], model["choice"] = ow.to_files(tree), model["variants"][0]
+    return model
+
+
+def entry(path, size, sha="x"):
+    return {"type": "file", "path": path, "size": size, "lfs": {"oid": sha}}
+
+
+class CatalogTests(Base):
+    TREE = [
+        entry("Q4_K_M/M-Q4_K_M-00001-of-00002.gguf", 20e9), entry("Q4_K_M/M-Q4_K_M-00002-of-00002.gguf", 10e9),
+        entry("engram/M-engram-Q4.gguf_file", 10e9), entry("M-UD-Q5_K_XL.gguf", 28e9), entry("M-Q2_K.gguf", 12e9),
+        entry("M-Q8_0-00001-of-00002.gguf", 30e9), entry("MTP/mtp-M-Q8_0.gguf", 2e9),
+        entry("dflash-M-Q4_K_M.gguf", 1e9), entry("mmproj-BF16.gguf", 1e9), entry("mmproj-F16.gguf", 1e9),
+        {"type": "file", "path": "README.md", "size": 5},
+    ]
+
+    def test_versions(self):
+        variants, vision = ow.parse_variants(self.TREE)
+        self.assertEqual([v["label"] for v in variants], ["Q2_K", "UD-Q5_K_XL", "Q4_K_M"])   # Q8_0 is incomplete
+        split = variants[-1]
+        self.assertEqual((split["size"], split["memory"]), (30e9, 20e9))      # the table stays on disk
+        self.assertEqual(vision["path"], "mmproj-F16.gguf")
+
+    def test_choice_depends_on_memory(self):
+        variants, _ = ow.parse_variants(self.TREE)
+        pick = lambda budget, quality="balanced": ow.pick_variant(variants, budget, quality, 30e9)  # noqa: E731
+        self.assertEqual(pick(29e9)["label"], "UD-Q5_K_XL")
+        self.assertEqual(pick(29e9, "compact")["label"], "Q4_K_M")
+        self.assertEqual(pick(21e9)["label"], "Q4_K_M")
+        self.assertIsNone(pick(15e9))                                          # Q2 is never recommended
+
+    def test_quant_names(self):
+        for name, bits in {"m-UD-IQ3_XXS": 3, "m.Q4_K_M": 4, "bge-q8_0": 8, "m-BF16": 16, "m-MXFP4": 4}.items():
+            self.assertEqual(ow.quant_bits(ow.QUANT.search(name).group(1).upper()), bits, name)
+
+    def test_lora_and_repeated_labels(self):
+        tree = [entry("A-Q4_K_M.gguf", 5e9), entry("b-Q8-distill-q4_k_m.gguf", 6e9), entry("A-lora-F16.gguf", 1e8)]
+        self.assertEqual([(v["label"], v["bits"]) for v in ow.parse_variants(tree)[0]],
+                         [("Q4_K_M", 4), ("b-Q8-distill-q4_k_m", 4)])
+
+    def test_long_names_are_never_cut(self):
+        name = "publisher/a-very-long-model-name-26B-A4B-it-GGUF"
+        model = {**ow.to_model({"id": name}), "name": name, "mmproj": None,
+                 "choice": {"label": "Q4_K_M", "size": 1, "memory": 1}}
+        with mock.patch.dict(os.environ, {"COLUMNS": "60"}):
+            ow.print_models([model], self.config, 32)
+        self.assertIn(name, "".join(str(c) for c in print.call_args_list))
+
+    def test_pinned_repository_without_gguf_is_skipped(self):
+        self.config.override["pinned"] = ["org/plain"]
+        plain = {**ow.to_model({"id": "org/plain"}), "variants": [], "mmproj": None}
+        with mock.patch.object(ow, "list_models", return_value=[]), mock.patch.object(ow, "get_model", return_value=plain):
+            self.assertEqual(ow.recommend(self.config, 32), [])
+
+    def test_repository_names(self):
+        self.assertEqual(ow.check_repo("hf.co/org/model?x=1"), "org/model")
+        self.assertEqual(ow.check_repo("https://huggingface.co/org/model-GGUF/tree/main"), "org/model-GGUF")
+        for bad in ("model", "../x/y", "a/../b", "a/b/c", "a/b?x=1", ""):
+            with self.assertRaises(ow.AppError, msg=bad):
+                ow.check_repo(bad)
+
+
+class PlanTests(Base):
+    MODELS = {8: [("small", "a", 5e9), ("small-b", "b", 5e9)], 16: [("medium", "a", 10e9)],
+              32: [("large", "a", 20e9), ("large-b", "b", 20e9), ("rare", "c", 20e9, 5)], 64: [("super-coder", "c", 45e9)]}
+
+    def plan(self, budget, **settings):
+        self.config.override.update(memory_gb=32, **settings)
+
+        def recommend(config, gb, kind="chat", *args, **kwargs):
+            if kind != "chat":
+                return [candidate(kind, "e", 1e9)]
+            return [candidate(*m) for m in self.MODELS.get(gb, [])]
+        app = {"path": "software/llamacpp/b1/x.zip", "size": 10 ** 8, "sha256": "y", "url": "https://x/x.zip"}
+        with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "software_pick", return_value=[app]):
+            return ow.plan(self.config, budget, ow.Library(self.config.folder))
+
+    def names(self, picks):
+        return [p["record"]["name"] if p["record"] else "software" for p in picks]
+
+    def test_collection_fits_and_covers_every_use(self):
+        for budget in (1e9, 7e9, 30e9, 60e9, 500e9):
+            picks = self.plan(budget)
+            self.assertLessEqual(sum(p["size"] for p in picks), budget)
+            self.assertEqual(self.names(picks)[-1], "software")
+        names = self.names(picks)
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue({"small", "embeddings", "speech", "large", "super-coder"} <= set(names), names)
+        self.assertNotIn("rare", names)                    # hardly anyone uses it
+        self.assertTrue(all(any(i["path"].endswith("LICENSE") for i in p["items"]) for p in picks[:-1]))
+
+    def test_what_this_computer_can_run_goes_first(self):
+        self.assertIn("large", self.names(self.plan(50e9)))
+
+    def test_new_revisions_are_kept_beside_the_old_one(self):
+        def pick(sha, weights):
+            model = candidate("m", "org", 5)
+            model["sha"] = sha
+            for f in model["choice"]["files"]:
+                f["sha256"] = weights * 64
+            return ow.make_pick(model, model["choice"], self.config)
+        library = ow.Library(self.config.folder)
+        first = pick("a" * 40, "1")
+        library.files = {i["path"]: {**i, "done": True} for i in first["items"]}
+        library.models = {first["key"]: first["record"]}
+        self.assertEqual(ow.place([first], library), [first])
+        new = ow.place([pick("b" * 40, "2")], library)[0]
+        self.assertEqual(new["record"]["main"], "models/org/m/rev-bbbbbbbb/m-Q4_K_M.gguf")
+        self.assertEqual(new["key"], "org/m@Q4_K_M@rev-bbbbbbbb")
+        self.assertEqual(new["record"]["files"], [i["path"] for i in new["items"]])
+        self.assertIn("models/org/m/LICENSE", new["record"]["files"])      # it did not change
+        self.assertEqual(ow.version_name(new["record"]), "Q4_K_M rev-bbbbbbbb")
+        library.files.update({i["path"]: {**i, "done": True} for i in new["items"]})
+        again = ow.place([pick("c" * 40, "2")], library)[0]                  # same weights in a later revision
+        self.assertEqual(again["record"]["files"], new["record"]["files"])
+
+    def test_archived_models_are_not_proposed_again(self):
+        library = ow.Library(self.config.folder)
+        library.models = {"x": record("small", ["models/f"])}
+        library.files = {"models/f": {"path": "models/f", "size": 5, "sha256": None, "url": ow.HF + "/x", "done": True}}
+        library.save()
+        self.assertNotIn("small", self.names(self.plan(500e9)))
+
+    def test_withdrawn_models_are_reported(self):
+        library = ow.Library(self.config.folder)
+        library.models = {"x": record("gone", ["f"]), "y": record("here", ["g"])}
+
+        def fetch(url, *args, **kwargs):
+            if "gone" in url:
+                raise ow.HttpError("no", 401)
+            return {}
+        with mock.patch.object(ow, "fetch_json", fetch):
+            self.assertEqual(ow.check_online(library), ["gone"])
+        with mock.patch.object(ow, "fetch_json", side_effect=ow.HttpError("offline")):
+            with self.assertRaises(ow.AppError):            # no connection is not the same as withdrawn
+                ow.check_online(library)
+
+    def test_sizes(self):
+        for text, size in {"500": 500e9, "500 GB": 500e9, "1,5tb": 1.5e12, "2 T": 2e12}.items():
+            self.assertEqual(ow.parse_size(text), size)
+        for bad in ("", "0", "x", "-5", "5 MB"):
+            self.assertIsNone(ow.parse_size(bad), bad)
+
+
+class EngineTests(Base):
+    def test_damaged_engine_is_refused_even_if_already_unpacked(self):
+        archive = self.pack("llama/llama-server")
+        library = ow.Library(self.config.folder)
+        path = "software/llamacpp/b1/llama-b1-bin-macos-arm64.tar.gz"
+        target = library.folder / path
+        target.parent.mkdir(parents=True)
+        target.write_bytes(archive.read_bytes())
+        library.files = {path: {"path": path, "size": target.stat().st_size, "url": ow.HF + "/x", "done": True,
+                                "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}}
+        with mock.patch.object(ow, "system_key", return_value="darwin-arm64"), mock.patch.object(ow.os, "name", "posix"):
+            self.assertTrue(ow.find_engine(library).exists())
+            target.write_bytes(b"x" * target.stat().st_size)
+            with self.assertRaises(ow.AppError):
+                ow.find_engine(library)
+
+    def pack(self, name, link=None):
+        path = self.root / "x.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            info = tarfile.TarInfo(name)
+            if link:
+                info.type, info.linkname = tarfile.SYMTYPE, link
+            tar.addfile(info)
+        return path
+
+    def test_unpack(self):
+        ow.unpack(self.pack("llama/llama-server"), self.root / "out")
+        self.assertTrue((self.root / "out" / "llama" / "llama-server").exists())
+
+    def test_unsafe_archives_are_refused(self):
+        for name, link in (("../x", None), ("/x", None), ("a/x", "../../etc"), ("a/x", "/etc/passwd")):
+            with self.assertRaises(ow.AppError, msg=name):
+                ow.unpack(self.pack(name, link), self.root / "out")
+
+
+class LocalTests(Base):
+    def test_unsafe_paths(self):
+        self.assertEqual(ow.safe_path("/r", "a/b.gguf"), Path("/r/a/b.gguf"))
+        for bad in ("../x", "a/../../x", "/etc/passwd", "a\\b", "C:/x", "a//b", "a/\x1b[2J", "a/$(x)", "a/`x`"):
+            with self.assertRaises(ow.AppError, msg=bad):
+                ow.safe_path("/r", bad)
+
+    def test_selection(self):
+        self.assertEqual(ow.parse_selection("1 3, 5-7 3", 8), [1, 3, 5, 6, 7])
+        for bad in ("0", "9", "x", "3-1", "", "1-99999999999"):
+            self.assertIsNone(ow.parse_selection(bad, 8), bad)
+
+    def test_settings(self):
+        self.config.set("publishers", "one, two")
+        self.config.set("vision", "no")
+        again = ow.Config()
+        self.assertEqual(again["publishers"], ["one", "two"])
+        self.assertIs(again["vision"], False)
+        for key, value in (("memory_gb", "lots"), ("quality", "best"), ("results", "0"), ("vision", "maybe")):
+            with self.assertRaises(ow.AppError):
+                self.config.set(key, value)
+
+    def test_lists_can_be_emptied_except_publishers(self):
+        self.config.set("exclude", "-")
+        self.assertEqual(self.config["exclude"], [])
+        with self.assertRaises(ow.AppError):
+            self.config.set("publishers", "-")
+
+    def test_enter_keeps_a_setting(self):
+        number = str(list(ow.DEFAULTS).index("publishers") + 1)
+        with mock.patch("builtins.input", side_effect=[number, "", ""]):
+            ow.menu_settings(self.config)
+        self.assertEqual(self.config["publishers"], ow.DEFAULTS["publishers"])
+
+    def test_menu_survives_an_unusable_folder(self):
+        library = ow.Library(self.config.folder)
+        ow.write_json(library.path, {"files": {"../x": {}, "a": {"size": 1}, "b": 3}, "models": {"m": 1}, "budget": "x"})
+        self.assertEqual(ow.Library(library.folder).ignored, 4)
+        with mock.patch.object(ow.shutil, "disk_usage", side_effect=OSError), \
+                mock.patch("builtins.input", side_effect=["²", "0"]):
+            ow.menu(self.config)
+
+    def test_damaged_config_is_ignored(self):
+        self.config.path.parent.mkdir(parents=True, exist_ok=True)
+        self.config.path.write_text('{"results": "abc", "quality": "high", "other": 1}', encoding="utf-8")
+        self.assertEqual((ow.Config()["results"], ow.Config()["quality"]), (8, "high"))
+
+    def test_every_text_has_the_same_placeholders(self):
+        for key, (english, spanish) in ow.TEXT.items():
+            fields = [sorted(re.findall(r"{(\w+)}", x)) for x in (english, spanish)]
+            self.assertEqual(*fields, key)
+        for key in ow.DEFAULTS:
+            self.assertIn("s_" + key, ow.TEXT)
+
+
+if __name__ == "__main__":
+    unittest.main()
