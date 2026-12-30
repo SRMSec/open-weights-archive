@@ -10,7 +10,7 @@
 <text x="195.0" y="80" textLength="42.1" fill="#9a9da6">1.1.0</text>
 <text x="18.0" y="100" textLength="362.5">Your own offline copy of open-weight models</text>
 <text x="18.0" y="140" textLength="202.3" fill="#9a9da6">Memory for models: 32 GB</text>
-<text x="245.6" y="140" textLength="160.2" fill="#9a9da6">Free disk: 386.9 GB</text>
+<text x="245.6" y="140" textLength="160.2" fill="#9a9da6">Free disk: 386.8 GB</text>
 <text x="431.1" y="140" textLength="202.3" fill="#9a9da6">Folder: /Volumes/Archive</text>
 <text x="34.9" y="180" textLength="8.4">1</text>
 <text x="60.1" y="180" textLength="143.3">Create my archive</text>
@@ -24,14 +24,14 @@
 <text x="60.1" y="260" textLength="33.7">Exit</text>
 <text x="18.0" y="300" textLength="160.2">Choose an option: 1</text>
 <text x="18.0" y="340" textLength="429.9">Folder or external disk (Enter = /Volumes/Archive):</text>
-<text x="18.0" y="360" textLength="682.8">Space to use, e.g. 500 GB or 2 TB (available: 366.9 GB; Enter = 200.0 GB): 250 GB</text>
+<text x="18.0" y="360" textLength="682.8">Space to use, e.g. 500 GB or 2 TB (available: 366.8 GB; Enter = 200.0 GB): 250 GB</text>
 <text x="18.0" y="400" textLength="210.8" font-weight="bold">Which models interest you</text>
 <text x="34.9" y="420" textLength="8.4">1</text>
 <text x="60.1" y="420" textLength="547.9">Varied, for computers of every size. The best choice for a backup</text>
 <text x="34.9" y="440" textLength="8.4">2</text>
 <text x="60.1" y="440" textLength="413.1">Only what this computer can run (32 GB of memory)</text>
 <text x="34.9" y="460" textLength="8.4">3</text>
-<text x="60.1" y="460" textLength="193.9">Mostly for writing code</text>
+<text x="60.1" y="460" textLength="429.9">For writing code. Most need 32 GB of memory or more</text>
 <text x="18.0" y="480" textLength="101.2">Enter = 1: 1</text>
 <text x="18.0" y="520" textLength="269.8" font-weight="bold">Software to keep with the models</text>
 <text x="34.9" y="540" textLength="8.4">1</text>

@@ -10,7 +10,7 @@
 <text x="195.0" y="80" textLength="42.1" fill="#9a9da6">1.1.0</text>
 <text x="18.0" y="100" textLength="480.5">Tu propia copia sin conexión de modelos de pesos abiertos</text>
 <text x="18.0" y="140" textLength="227.6" fill="#9a9da6">Memoria para modelos: 32 GB</text>
-<text x="270.9" y="140" textLength="177.0" fill="#9a9da6">Disco libre: 386.9 GB</text>
+<text x="270.9" y="140" textLength="177.0" fill="#9a9da6">Disco libre: 386.8 GB</text>
 <text x="473.2" y="140" textLength="210.8" fill="#9a9da6">Carpeta: /Volumes/Archive</text>
 <text x="34.9" y="180" textLength="8.4">1</text>
 <text x="60.1" y="180" textLength="134.9">Crear mi archivo</text>
@@ -24,14 +24,14 @@
 <text x="60.1" y="260" textLength="42.1">Salir</text>
 <text x="18.0" y="300" textLength="160.2">Elige una opción: 1</text>
 <text x="18.0" y="340" textLength="429.9">Carpeta o disco externo (Intro = /Volumes/Archive):</text>
-<text x="18.0" y="360" textLength="826.1">Espacio que quieres dedicar, p. ej. 500 GB o 2 TB (disponible: 366.9 GB; Intro = 200.0 GB): 250 GB</text>
+<text x="18.0" y="360" textLength="826.1">Espacio que quieres dedicar, p. ej. 500 GB o 2 TB (disponible: 366.8 GB; Intro = 200.0 GB): 250 GB</text>
 <text x="18.0" y="400" textLength="202.3" font-weight="bold">Qué modelos te interesan</text>
 <text x="34.9" y="420" textLength="8.4">1</text>
 <text x="60.1" y="420" textLength="649.1">Variados, para equipos de todos los tamaños. Lo mejor como copia de seguridad</text>
 <text x="34.9" y="440" textLength="8.4">2</text>
 <text x="60.1" y="440" textLength="404.6">Solo lo que mueve este equipo (32 GB de memoria)</text>
 <text x="34.9" y="460" textLength="8.4">3</text>
-<text x="60.1" y="460" textLength="210.8">Sobre todo para programar</text>
+<text x="60.1" y="460" textLength="463.6">Para programar. La mayoría piden 32 GB de memoria o más</text>
 <text x="18.0" y="480" textLength="101.2">Intro = 1: 1</text>
 <text x="18.0" y="520" textLength="370.9" font-weight="bold">Software que quieres guardar con los modelos</text>
 <text x="34.9" y="540" textLength="8.4">1</text>

@@ -304,7 +304,7 @@ TEXT = {
     "focus_varied": ("Varied, for computers of every size. The best choice for a backup",
                      "Variados, para equipos de todos los tamaños. Lo mejor como copia de seguridad"),
     "focus_mine": ("Only what this computer can run ({n} GB of memory)", "Solo lo que mueve este equipo ({n} GB de memoria)"),
-    "focus_code": ("Mostly for writing code", "Sobre todo para programar"),
+    "focus_code": ("For writing code. Most need 32 GB of memory or more", "Para programar. La mayoría piden 32 GB de memoria o más"),
     "r_code_n": ("Code on {n} GB", "Programar en {n} GB"),
     "note_gone": ("No longer publicly available: {n}. Your copy is still in the archive.",
                   "Ya no está disponible públicamente: {n}. Tu copia sigue en el archivo."),
@@ -1767,14 +1767,16 @@ def plan(config, budget, library, refresh=False, software=True):
         take(first, "r_tier", n=sizes[0])
     for kind in ("embeddings", "speech"):
         if kind not in kinds:
-            model = best(recommend(config, 16, kind, refresh, limit=6), left[0] * 0.1)
+            model = best(recommend(config, min(16, sizes[-1]), kind, refresh, limit=6), left[0] * 0.1)
             if model:
                 take(model, "r_" + kind, kind)
     order = sorted(tiers, key=lambda gb: abs(math.log2(gb / config.memory)))
     for number in range(ROUNDS):
         for gb in order:
             coder = best(coders.get(gb, []), min(left[0], budget * 0.5))
-            model = coder or best(tiers[gb], min(left[0], budget * 0.5))
+            # For code, general models only complete the sizes that this computer can run.
+            general = config["focus"] != "code" or (number == 0 and gb <= config.memory)
+            model = coder or (best(tiers[gb], min(left[0], budget * 0.5)) if general else None)
             if model:
                 take(model, "r_code_n" if coder else "r_tier", n=gb)
         if number == 0:
@@ -3181,6 +3183,7 @@ def notify(config, text):
     if not config["notify"]:
         return
     title, env = "open-weights-archive", None
+    text = re.sub("[<>&]", "", text)         # some Linux desktops read them as markup
     if sys.platform == "darwin":
         command = ["osascript", "-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
                    "-e", "end run", text, title]

@@ -561,6 +561,11 @@ class PlanTests(Base):
             self.config.override.update(focus="mine", memory_gb=memory)
             self.assertEqual(ow.tier_sizes(self.config), sizes)
 
+    def test_code_focus_is_not_filled_with_general_models(self):
+        picks = [p["record"] for p in self.plan(5e12, focus="code") if p["record"] and p["record"]["kind"] == "chat"]
+        self.assertTrue(any(r["role"][0] == "r_code_n" for r in picks))
+        self.assertTrue(all(r["role"][0] == "r_code_n" or r["role"][1]["n"] <= 32 for r in picks), picks)
+
     def test_notifications_can_be_turned_off_and_never_fail(self):
         with mock.patch.object(ow.subprocess, "run", side_effect=OSError) as run:
             ow.notify(self.config, "x")
