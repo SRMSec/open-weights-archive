@@ -508,7 +508,7 @@ class PlanTests(Base):
 
 class EngineTests(Base):
     def test_damaged_engine_is_refused_even_if_already_unpacked(self):
-        archive = self.pack("llama/llama-server")
+        archive = self.pack("llama/llama-server" + (".exe" if os.name == "nt" else ""))
         library = ow.Library(self.config.folder)
         path = "software/llamacpp/b1/llama-b1-bin-macos-arm64.tar.gz"
         target = library.folder / path
@@ -516,7 +516,7 @@ class EngineTests(Base):
         target.write_bytes(archive.read_bytes())
         library.files = {path: {"path": path, "size": target.stat().st_size, "url": ow.HF + "/x", "done": True,
                                 "sha256": hashlib.sha256(target.read_bytes()).hexdigest()}}
-        with mock.patch.object(ow, "system_key", return_value="darwin-arm64"), mock.patch.object(ow.os, "name", "posix"):
+        with mock.patch.object(ow, "system_key", return_value="darwin-arm64"):
             self.assertTrue(ow.find_engine(library).exists())
             target.write_bytes(b"x" * target.stat().st_size)
             with self.assertRaises(ow.AppError):
