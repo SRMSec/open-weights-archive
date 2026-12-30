@@ -625,6 +625,65 @@ class PlanTests(Base):
         self.assertNotIn("large", names)
         self.assertNotIn("software", names)
 
+    def test_a_dry_run_changes_nothing(self):
+        library = ow.Library(self.config.folder)
+        self.software(library, "jan", "v1", "linux-x64")
+        library.current = [self.software(library, "jan", "v2", "linux-x64")]
+        library.save()
+        before = {p: p.read_bytes() for p in library.folder.rglob("*") if p.is_file()}
+
+        def plan(config, budget, given, refresh=False):
+            given.current = library.current
+            return []
+        with mock.patch.object(ow, "plan", plan):
+            ow.create(self.config, 5, ask=False, dry_run=True)
+            self.assertEqual({p: p.read_bytes() for p in library.folder.rglob("*") if p.is_file()}, before)
+            ow.create(self.config, 5, ask=False)
+        self.assertEqual(self.versions(ow.Library(self.config.folder)), ["v2/linux-x64.bin"])
+
+    def test_leaving_out_everything_is_remembered(self):
+        library = ow.Library(self.config.folder)
+        self.software(library, "jan", "v1", "linux-x64")
+        library.save()
+        model = candidate("m", "org", 5)
+        pick = {**ow.make_pick(model, model["choice"], self.config), "size": 5}
+        for answer, expected in (("q", set()), ("1", {pick["record"]["family"]})):
+            with mock.patch.object(ow, "plan", return_value=[pick]), mock.patch("builtins.input", return_value=answer):
+                ow.create(self.config, 1e9)
+            self.assertEqual(ow.Library(self.config.folder).declined, expected)
+
+    def test_deleting_one_version_of_an_app_does_not_leave_it_out(self):
+        library = ow.Library(self.config.folder)
+        for version in ("v1", "v2"):
+            self.software(library, "jan", version, "linux-x64")
+        library.save()
+        for expected in (set(), {"jan"}):
+            with mock.patch("builtins.input", side_effect=["1", "y"]):
+                ow.menu_archive(self.config)
+            self.assertEqual(ow.Library(self.config.folder).declined, expected)
+
+    def test_a_pin_wins_over_having_left_it_out(self):
+        model = candidate("large", "a", 20)
+        library = ow.Library(self.config.folder)
+        library.declined = {model["family"]}
+        library.save()
+        with mock.patch.object(ow, "get_model", return_value=model), mock.patch.object(ow, "choose", return_value=model["choice"]):
+            self.assertIn("large", self.names(self.plan(500e9, pinned=["a/large"])))
+
+    def test_one_bad_pin_does_not_unprotect_the_others(self):
+        with mock.patch.dict(os.environ, {"OPENWEIGHTS_HOME": str(self.root / "pins")}):
+            ow.write_json(ow.app_dir("config") / "config.json", {"pinned": ["org/old", "nonsense"]})
+            self.assertEqual(ow.Config()["pinned"], ["org/old"])
+
+    def test_a_damaged_systems_field_only_stops_pruning(self):
+        library = ow.Library(self.config.folder)
+        item = self.software(library, "jan", "v1", "linux-x64")
+        library.files[item["path"]]["systems"] = 7
+        library.save()
+        library = ow.Library(self.config.folder)
+        ow.prune_software(library, [self.software(library, "jan", "v2", "linux-x64")], 1)
+        self.assertEqual(len(library.files), 2)
+
     def test_pins_are_normalized(self):
         self.assertEqual(ow.parse_setting("pinned", "https://huggingface.co/org/old/tree/main"), ["org/old"])
         with self.assertRaises(ow.AppError):

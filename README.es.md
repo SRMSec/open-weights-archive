@@ -69,7 +69,7 @@ Las apps que sabemos que descargan su motor al abrirlas por primera vez se queda
 
 - **Software:** se añade la versión nueva y la anterior se queda si cabe. Las más antiguas se borran.
 - **Modelos:** se añaden nuevos mientras haya espacio. Cuando se llena, tú eliges: conservarlo todo, o sustituir los modelos superados por otros más nuevos del mismo grupo de tamaño. Un modelo solo se borra cuando el nuevo está completo y comprobado, así que los dos deben caber un tiempo en el disco, y solo si cualquiera puede descargarlo todavía. Los fijados y los añadidos a mano nunca se sustituyen.
-- **Lo que dejas fuera** de una propuesta, o borras, no se vuelve a proponer.
+- **Lo que dejas fuera** de una propuesta, o borras, no se vuelve a proponer hasta que lo añadas a mano o lo fijes.
 
 ![Menú de un archivo ya creado](docs/menu.es.svg)
 
@@ -142,7 +142,7 @@ Para repositorios que piden permiso, acepta sus condiciones en Hugging Face y de
 - El software del archivo envejecerá respecto a tu sistema operativo. Actualízalo de vez en cuando.
 - LM Studio y el controlador de NVIDIA para Windows se publican sin suma de comprobación. El archivo anota la del fichero que recibió.
 - Para saber qué paquetes necesitan vLLM y MLX descarga y ejecuta [uv](https://github.com/astral-sh/uv), que se guarda fuera del archivo.
-- Sin probar: vLLM y CUDA en una tarjeta NVIDIA real, y las apps de escritorio sin internet en Windows y Linux.
+- Sin probar: vLLM y CUDA en una tarjeta NVIDIA real, y abrir las apps de escritorio sin internet.
 - No modifiques el mismo archivo desde dos ordenadores a la vez.
 - Las sumas de comprobación indican que un fichero es el que se publicó, no que sea seguro ni bueno.
 - Cada modelo tiene su licencia, que sigue aplicándose a tu copia. Léela antes de usarlo comercialmente o compartirlo.

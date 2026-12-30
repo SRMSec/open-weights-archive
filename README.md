@@ -69,7 +69,7 @@ Apps known to download their engine the first time you open them are left out, b
 
 - **Software:** the new version is added and the previous one stays if it fits. Older ones are deleted.
 - **Models:** new ones are added while there is space. When it is full you choose: keep everything, or replace superseded models with newer ones of the same size group. A model is only deleted once the new one is complete and checked, so both must fit on the disk for a while, and only if anyone can still download it. Models pinned or added by hand are never replaced.
-- **What you leave out** of a proposal, or delete, is not proposed again.
+- **What you leave out** of a proposal, or delete, is not proposed again until you add it by hand or pin it.
 
 ![Menu of an existing archive](docs/menu.en.svg)
 
@@ -142,7 +142,7 @@ For repositories that need permission, accept their terms on Hugging Face and se
 - The software in the archive will age with your operating system. Update it from time to time.
 - LM Studio and the NVIDIA driver for Windows are published without a checksum. The archive records the one of the file it received.
 - To list the packages of vLLM and MLX it downloads and runs [uv](https://github.com/astral-sh/uv), kept outside the archive.
-- Not tested: vLLM and CUDA on an actual NVIDIA card, and the desktop apps without internet on Windows and Linux.
+- Not tested: vLLM and CUDA on an actual NVIDIA card, and opening the desktop apps without internet.
 - Do not change the same archive from two computers at once.
 - Checksums show that a file is what was published, not that it is safe or good.
 - Each model has its own license, which still applies to your copy. Read it before using a model commercially or sharing it.
