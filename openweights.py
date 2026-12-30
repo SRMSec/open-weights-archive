@@ -28,6 +28,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -309,6 +310,9 @@ TEXT = {
     "renew_yes": ("Replace superseded models with newer ones. Never those withdrawn, pinned or added by hand",
                   "Sustituir los modelos superados por otros más nuevos. Nunca los retirados, los fijados ni los añadidos a mano"),
     "renewing": ("{old} is superseded by {new} ({size})", "{old} queda superado por {new} ({size})"),
+    "adding": ("Adding {n} ({size})", "Se añade {n} ({size})"),
+    "kept_old": ("{old} stays: it can no longer be downloaded, or you chose it. {new} was added.",
+                 "{old} se conserva: ya no se puede descargar o lo elegiste tú. {new} se ha añadido."),
     "renewed": ("{old} was replaced by {new}.", "{new} ha sustituido a {old}."),
     "auto_is_on": ("Automatic updates are on for {f}", "Actualización automática activada para {f}"),
     "auto_is_off": ("Automatic updates are off.", "Actualización automática desactivada."),
@@ -544,6 +548,8 @@ def parse_setting(key, value):
             items = [str(i).strip() for i in items if str(i).strip() not in ("", "-")]
             if key == "publishers" and not items:
                 raise ValueError
+            if key == "pinned":
+                items = [check_repo(i) for i in items]
             if key == "systems" and (not items or set(items) - {"this", "all", *SYSTEMS}):
                 raise ValueError
             return items
@@ -717,8 +723,10 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SafeRedirect)
 
 
-def open_url(url, headers=None):
+def open_url(url, headers=None, token=True):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    if not token:
+        return OPENER.open(request, timeout=60)
     token = os.environ.get("HF_TOKEN", "").strip()
     if token and url.startswith(HF + "/"):
         request.add_header("Authorization", f"Bearer {token}")
@@ -772,6 +780,15 @@ def fetch(url, repo="", refresh=False):
     except OSError:
         pass
     return body
+
+
+def fresh_json(url, token=False):
+    """What the site answers right now, without the cache. Without a token, what anyone would get."""
+    try:
+        with open_url(url, token=token) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise explain(error, url) from None
 
 
 def fetch_json(url, repo="", refresh=False):
@@ -1045,6 +1062,10 @@ class Library:
         self.ignored = len(self.other_files) + len(self.other_models)
         budget = data.get("budget")
         self.budget = budget if isinstance(budget, (int, float)) and budget > 0 else 0
+        # What the user left out or deleted: it is not proposed again.
+        self.declined = {x for x in data.get("declined") or [] if isinstance(x, str)} if isinstance(
+            data.get("declined"), list) else set()
+        self.current = []           # software that plan() found to be the latest
 
     @staticmethod
     def _read(path):
@@ -1091,7 +1112,7 @@ class Library:
         return False
 
     def save(self):
-        write_json(self.path, {"format": 1, "budget": self.budget, "models": {**self.other_models, **self.models},
+        write_json(self.path, {"format": 1, "budget": self.budget, "declined": sorted(self.declined), "models": {**self.other_models, **self.models},
                                "files": {**self.other_files, **self.files}},
                    None if self.recovered else self.backup)      # never replace a good backup with a damaged record
         self.recovered = False
@@ -1415,6 +1436,7 @@ def _download(items, config, ask=True, models=None, brief=False):
         print(t("cancelled"))
         return False
     for key, record in (models or {}).items():
+        library.declined.discard(record.get("family"))
         library.models[key] = {"added": datetime.now().strftime("%Y-%m-%d"), "online": True, **record}
     library.add(todo)
     progress, errors = Progress(need, len(todo)), 0
@@ -1483,6 +1505,7 @@ def _sync(source, target, config, ask):
     for path, entry in source.files.items():
         target.files.setdefault(path, {**entry, "done": False})
     target.budget = target.budget or source.budget
+    target.declined |= source.declined
     target.save()
     if not todo:
         write_index(target)
@@ -1617,7 +1640,7 @@ def plan(config, budget, library, refresh=False, software=True):
     """
     left = [budget - library.size()]
     picks = []
-    families = {m.get("family") for m in library.models.values()}
+    families = {m.get("family") for m in library.models.values()} | library.declined
     labs = [m.get("lab") for m in library.models.values() if m["kind"] == "chat"]
     kinds = {m.get("kind") for m in library.models.values()}
     roles = {tuple(m["role"])[0] for m in library.models.values() if isinstance(m.get("role"), list) and m["role"]}
@@ -1642,7 +1665,8 @@ def plan(config, budget, library, refresh=False, software=True):
     # Its space is set aside first; what the chosen models do not need is dropped at the end.
     originals = config["originals"] or "original" in kinds
     wanted = {"gguf", "code"} | ({"original"} if originals else set()) | ({"nvidia"} if _gpu_bytes() else set())
-    software = software_picks(config, budget, wanted, refresh) if software else []
+    software = [p for p in software_picks(config, budget, wanted, refresh) if p["app"] not in library.declined] if software else []
+    library.current = [i for p in software for i in p["items"]]
     if library.files:
         for pick in software:
             pick["items"] = [i for i in pick["items"] if not library.is_complete(i)]
@@ -1758,7 +1782,9 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
     library = Library(config.folder)
     print("\n" + dim(t("planning", size=human(budget))))
     picks = plan(config, budget, library, refresh)
+    current, declined = library.current, set()
     if not picks:
+        prune_software(library, current, budget)
         print(t("plan_empty", size=human(max(0, budget - library.size()))))
         return not dry_run and bool(library.files)
     while True:
@@ -1777,6 +1803,7 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
         if not numbers:
             print(yellow(t("bad_pick")))
             continue
+        declined |= {p["record"]["family"] if p["record"] else p["app"] for n, p in enumerate(picks, 1) if n in numbers}
         picks = [p for n, p in enumerate(picks, 1) if n not in numbers]
         if not picks:
             print(t("cancelled"))
@@ -1787,12 +1814,13 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
     items = [i for p in picks for i in p["items"]]
     check_disk(config.folder, [i["size"] for i in items], sum(library.remaining(i) for i in items), config)
     library.budget = budget
+    library.declined |= declined
     library.save()
     if remember:
         config.remember_folder()
     good = save_picks(picks, config, ask=False, brief=True)
     if good:
-        prune_software(Library(config.folder), picks, budget)
+        prune_software(Library(config.folder), current, budget)
         print(t("advise"))
     return good
 
@@ -1801,11 +1829,12 @@ def check_online(library):
     """Mark the models that can no longer be downloaded. Returns their names."""
     def is_online(model):
         try:
-            fetch_json(f"{HF}/api/models/{check_repo(model['repo'])}", refresh=True)
-            return True
+            return not fresh_json(f"{HF}/api/models/{check_repo(model['repo'])}", token=True).get("disabled")
         except HttpError as error:
             if error.code in (401, 403, 404, 410):
                 return False
+            if error.limited:
+                return model.get("online", True)         # not known: as it was
             raise
     models = [m for m in library.models.values() if m.get("repo")]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -1821,7 +1850,7 @@ def superseded(library, ideal, config):
     Only models of the same purpose that are clearly older, no longer recommended, and still
     published. What was withdrawn, pinned or added by hand always stays.
     """
-    pairs, used = [], set()
+    pairs, used, pinned = [], set(), {p.lower() for p in config["pinned"]}
     recommended = {p["record"]["family"] for p in ideal if p["record"]}
     archived = {m.get("family") for m in library.models.values()}
     for pick in ideal:
@@ -1829,8 +1858,8 @@ def superseded(library, ideal, config):
         if not new or new["kind"] == "original" or new["family"] in archived or new["role"][0] == "r_pinned":
             continue
         olds = [(m.get("created", ""), k) for k, m in library.models.items()
-                if k not in used and m.get("online") is True and m["role"] == new["role"] and m["kind"] == new["kind"]
-                and m.get("family") not in recommended and m["repo"] not in config["pinned"]
+                if k not in used and m.get("online") is True and m["role"][0] != "r_manual" and m["role"] == new["role"] and m["kind"] == new["kind"]
+                and m.get("family") not in recommended and m["repo"].lower() not in pinned
                 and days_between(m.get("created"), new["created"]) >= RENEW_DAYS]
         if olds:
             key = min(olds)[1]
@@ -1846,29 +1875,78 @@ def days_between(first, second):
         return -1
 
 
+def still_published(model, library):
+    """True only if anyone can download exactly the archived files right now. Any doubt means no."""
+    try:
+        repo = check_repo(model["repo"])
+        info = fresh_json(f"{HF}/api/models/{repo}")
+        if info.get("gated") or info.get("private") or info.get("disabled"):
+            return False
+        published = {(f.get("lfs") or {}).get("oid") for f in fresh_json(f"{HF}/api/models/{repo}/tree/main?recursive=true")}
+        weights = [library.files[p] for p in model["files"] if p.endswith((".gguf", ".safetensors"))]
+        if not weights or any(w["sha256"] not in published for w in weights):
+            return False
+        for w in weights:
+            with open_url(w["url"], {"Range": "bytes=0-0"}, token=False) as response:
+                if not response.headers["Content-Range"].endswith(f"/{w['size']}"):
+                    return False
+        return True
+    except (AppError, OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+        return False
+
+
 def renew(config, budget, ask):
-    """Replace superseded models one by one. The old one is deleted once the new one is complete."""
+    """When the space is full, replace superseded models one by one."""
+    good = finish_renewals(config)
     library = Library(config.folder)
-    ideal = plan(config, budget, Library(app_dir("cache") / "no-archive"), software=False)
-    for pick, key in superseded(library, ideal, config):
+    empty = Library(app_dir("cache") / "no-archive")
+    empty.declined = library.declined
+    for pick, key in superseded(library, plan(config, budget, empty, software=False), config):
         library = Library(config.folder)
-        old = library.models[key]
+        old = library.models.get(key)
+        if not old:
+            continue
+        fits = library.size() + pick["size"] <= budget
         released = sum(library.files[p]["size"] for p in old["files"] if p in library.files)
-        if library.size() - released + pick["size"] > budget:
+        if not fits and (library.size() - released + pick["size"] > budget or not still_published(old, library)):
             continue
         names = {"old": clean(old["name"]), "new": pick["record"]["name"]}
-        print("\n" + t("renewing", size=human(pick["size"]), **names))
+        print("\n" + (t("adding", n=names["new"], size=human(pick["size"])) if fits else
+                      t("renewing", size=human(pick["size"]), **names)))
         if ask and not yes(t("confirm"), default=True):
             continue
-        if not save_picks([pick], config, ask=False, brief=True):
-            return False
-        library = Library(config.folder)
-        if any(library.state(i["path"]) != "complete" for p in place([pick], library) for i in p["items"]):
-            return False
+        if not fits:
+            pick = {**pick, "record": {**pick["record"], "replaces": key}}
+        try:
+            good = save_picks([pick], config, ask=False, brief=True) and good
+        except AppError as error:            # both models need to fit in the disk for a while
+            print(yellow(error))
+            continue
+        good = finish_renewals(config) and good
+    return good
+
+
+def finish_renewals(config):
+    """Delete the replaced models whose substitute is complete, unless they can no longer be downloaded."""
+    library, good = Library(config.folder), True
+    for model in [m for m in library.models.values() if isinstance(m.get("replaces"), str)]:
+        if not library.is_whole(model):
+            good = False                     # it is tried again next time
+            continue
+        key = model.pop("replaces")
+        old = library.models.get(key)
+        if not old:
+            continue
+        names = {"old": clean(old["name"]), "new": clean(model["name"])}
+        role, pinned = old["role"][0], {p.lower() for p in config["pinned"]}
+        if role in ("r_manual", "r_pinned") or old["repo"].lower() in pinned or not still_published(old, library):
+            print(yellow(t("kept_old", **names)))
+            continue
         library.delete([key])
-        write_index(library)
         print(green(t("renewed", **names)))
-    return True
+    library.save()
+    write_index(library)
+    return good
 
 
 @locked
@@ -1894,6 +1972,18 @@ def update(config, ask=True, budget=None):
     return good
 
 
+def install_script(target):
+    """Copy this script, unless what is there is newer."""
+    if target.resolve() == Path(__file__).resolve():
+        return
+    try:
+        found = re.search(r'^VERSION = "([\d.]+)"', target.read_text(encoding="utf-8"), re.M)
+    except (OSError, ValueError):
+        found = None
+    if not found or [int(n) for n in found[1].split(".") if n] <= [int(n) for n in VERSION.split(".")]:
+        shutil.copyfile(__file__, target)
+
+
 def write_index(library):
     """Write the page, the checksums and a copy of this script, so the folder explains itself."""
     if not library.files or not library.folder.exists():
@@ -1905,9 +1995,9 @@ def write_index(library):
         (library.folder / "SHA256SUMS").write_bytes(sums.encode("utf-8"))
         if library._read(library.path):          # leave the backup up to date
             write_json(library.backup, read_json(library.path, {}))
-        copy = library.folder / "openweights.py"
-        if copy.resolve() != Path(__file__).resolve():
-            shutil.copyfile(__file__, copy)
+        install_script(library.folder / "openweights.py")
+        if auto_state():
+            install_script(auto_path("openweights.py"))
     except OSError as error:
         print(yellow(error), file=sys.stderr)
 
@@ -2301,7 +2391,7 @@ class Silent:
 def get_uv(refresh=False):
     """uv, checked and kept in the cache. It is only used to work out lists of packages."""
     items = release_items(UV, refresh)
-    if not items:
+    if not items or not items[0]["sha256"]:         # it is going to be run: never without a checksum
         raise AppError(t("no_build"))
     folder = app_dir("cache") / items[0]["path"]
     archive, unpacked = folder / "download", folder / "files"
@@ -2325,13 +2415,15 @@ def python_items(app, system, refresh=False):
     saved = app_dir("cache") / f"packages-{app['id']}-{system}.json"
     lock = read_json(saved, {}).get("lock")
     if not lock or refresh or time.time() - saved.stat().st_mtime > CACHE_HOURS * 3600:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "PIP_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "PIP_")) and not k.endswith("_TOKEN")}
         env.update(UV_CACHE_DIR=str(app_dir("cache") / "uv"), MACOSX_DEPLOYMENT_TARGET="14.0")
         try:
-            result = subprocess.run(
-                [str(get_uv()), "pip", "compile", "-", "--no-config", "--quiet", "--format", "pylock.toml", "--only-binary", ":all:",
-                 "--python-version", PYTHON, "--python-platform", PYTHON_SYSTEMS[system][1]],
-                input=app["python"], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env, check=True)
+            with tempfile.TemporaryDirectory() as empty:
+                result = subprocess.run(
+                    [str(get_uv()), "pip", "compile", "-", "--no-config", "--quiet", "--format", "pylock.toml",
+                     "--only-binary", ":all:", "--python-version", PYTHON, "--python-platform", PYTHON_SYSTEMS[system][1]],
+                    input=app["python"], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env, cwd=empty,
+                    check=True)
         except (OSError, subprocess.SubprocessError) as error:
             detail = (getattr(error, "stderr", "") or str(error)).strip().splitlines()
             raise AppError(clean(detail[-1] if detail else error)) from None
@@ -2356,8 +2448,7 @@ def parse_lock(app, system, lock):
     return [app_item(app, version, f"{system}/{name}", size, url, sha256) for name, size, url, sha256 in items]
 
 
-def app_items(app, system, refresh=False):
-    """Everything to download so that an app works on a system without internet."""
+def find_app(app, system, refresh=False):
     if system not in app["assets"]:
         return []
     if app.get("python"):
@@ -2370,6 +2461,15 @@ def app_items(app, system, refresh=False):
     return release_items(app, refresh, system)
 
 
+def app_items(app, systems, refresh=False):
+    """Everything to download so that an app works on those systems without internet. Notes which system each file is for."""
+    items = {}
+    for system in systems:
+        for item in find_app(app, system, refresh):
+            items.setdefault(item["path"], {**item, "systems": []})["systems"].append(system)
+    return list(items.values())
+
+
 def software_picks(config, budget, needs, refresh=False):
     """One pick for each app of the chosen mode, up to a share of the space."""
     if config["software"] == "none":
@@ -2378,20 +2478,18 @@ def software_picks(config, budget, needs, refresh=False):
     for app in SOFTWARE:
         if app.get("needed") not in needs and (config["software"] == "needed" or app.get("needed") == "original"):
             continue
-        items = {}
         try:
             # llama.cpp is small: with all its versions, the archive also works on other computers.
-            for system in SYSTEMS if app["id"] == "llamacpp" else config.systems:
-                items.update((i["path"], i) for i in app_items(app, system, refresh))
+            items = app_items(app, SYSTEMS if app["id"] == "llamacpp" else config.systems, refresh)
         except AppError as error:
             print(yellow(t("no_app", n=app["name"], e=error)), file=sys.stderr)
             continue
-        size = sum(i["size"] for i in items.values())
+        size = sum(i["size"] for i in items)
         if app["id"] != "llamacpp" and size > left:
             skipped.append(f"{app['name']} ({human(size)})")
         elif items:
             left -= size
-            picks.append({"key": None, "record": None, "app": app["id"], "items": list(items.values()), "size": size})
+            picks.append({"key": None, "record": None, "app": app["id"], "items": items, "size": size})
     if skipped:
         print(yellow(t("app_space", n=", ".join(skipped))))
     return picks
@@ -2406,21 +2504,40 @@ def app_name(app_id):
     return "Python" if app_id == "python" else APPS[app_id]["name"] if app_id in APPS else app_id
 
 
-def prune_software(library, picks, budget):
-    """Keep the newest version of each app and, if it fits, the one before it. Older ones are deleted."""
+def prune_software(library, current, budget):
+    """Delete old versions of the apps in `current`, the files that were just found to be the latest.
+
+    Each system is looked at on its own, because versions differ. A file is only deleted if a newer
+    one for the same system is complete. The version before the latest also stays, if it fits.
+    """
     def order(group):
         return [int(n) for n in re.findall(r"\d+", group.split("/")[2])]
-    old = []
-    for app_id in {i["path"].split("/")[1] for p in picks if not p["record"] for i in p["items"]}:
-        newest = {software_group(i["path"]) for p in picks for i in p["items"] if i["path"].startswith(f"software/{app_id}/")}
-        if any(library.state(i["path"]) != "complete" for p in picks for i in p["items"] if software_group(i["path"]) in newest):
+    latest, archived = {}, {}
+    for item in current:
+        entry = library.files.get(item["path"])
+        if entry:
+            entry["systems"] = sorted({*entry.get("systems", []), *item["systems"]})
+        for system in item["systems"]:
+            latest.setdefault((item["path"].split("/")[1], system), []).append(item["path"])
+    for path, entry in library.files.items():
+        if path.startswith("software/"):
+            for system in entry.get("systems", []):
+                archived.setdefault((path.split("/")[1], system), []).append(path)
+    old, keep = set(), set()
+    for pair, paths in archived.items():
+        newest = {software_group(p) for p in latest.get(pair, [])}
+        if not newest or any(library.state(p) != "complete" for p in latest[pair]):
+            keep.update(paths)
             continue
-        rest = {software_group(p) for p in library.files if p.startswith(f"software/{app_id}/")} - newest
-        old += sorted(rest, key=order)[:None if library.size() > budget else -1]
+        others = sorted({software_group(p) for p in paths} - newest, key=order)
+        newest.update(others[-1:] if library.size() <= budget else [])
+        for path in paths:
+            (keep if software_group(path) in newest else old).add(path)
+    old -= keep
     if old:
-        library.delete(old)
+        library.delete(sorted(old))
         write_index(library)
-        print(t("pruned", n=", ".join(f"{app_name(g.split('/')[1])} {g.split('/')[2]}" for g in old)))
+        print(t("pruned", n=", ".join(f"{app_name(g.split('/')[1])} {g.split('/')[2]}" for g in sorted({software_group(p) for p in old}))))
 
 
 def available_software(config):
@@ -2433,7 +2550,7 @@ def get_software(apps, config, ask=True, refresh=False):
     items, good = [], True
     for app in apps:
         try:
-            found = [i for system in config.systems for i in app_items(app, system, refresh)]
+            found = app_items(app, config.systems, refresh)
         except AppError as error:
             print(yellow(t("no_app", n=app["name"], e=error)))
             good = False
@@ -2693,6 +2810,10 @@ def menu_archive(config):
     elif yes(t("sure", n=", ".join(clean(keys[n - 1]) for n in numbers))):
         with lock(config.folder):
             library = Library(config.folder)
+            for key in (keys[n - 1] for n in numbers):
+                library.declined.add(library.models[key].get("family", "") if key in library.models else
+                                     key.split("/")[1] if key.startswith("software/") else "")
+            library.declined.discard("")
             library.delete([keys[n - 1] for n in numbers])
             write_index(library)
         print(green(t("deleted")))
@@ -2871,8 +2992,7 @@ def auto_on(config):
         raise AppError(t("no_archive", f=config.folder))
     script = auto_path("openweights.py")
     script.parent.mkdir(parents=True, exist_ok=True)
-    if script.resolve() != Path(__file__).resolve():
-        shutil.copyfile(__file__, script)
+    install_script(script)
     command = [sys.executable, str(script), "auto", "run", "--folder", str(config.folder)]
     home = os.environ.get("OPENWEIGHTS_HOME")
     if sys.platform == "darwin":
@@ -2892,12 +3012,12 @@ def auto_on(config):
         system_run("schtasks", "/create", "/tn", TASK, "/xml", str(xml), "/f")
     else:
         def quoted(text):
-            return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+            return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
         service, timer = systemd_files()
         service.parent.mkdir(parents=True, exist_ok=True)
         service.write_text("[Unit]\nDescription=Update the open-weights archive\n\n[Service]\nType=oneshot\nNice=10\n"
                            + (f"Environment={quoted('OPENWEIGHTS_HOME=' + home)}\n" if home else "")
-                           + "ExecStart=" + " ".join(map(quoted, command)) + "\n", encoding="utf-8")
+                           + "ExecStart=" + " ".join(quoted(c).replace("$", "$$") for c in command) + "\n", encoding="utf-8")
         timer.write_text("[Unit]\nDescription=Weekly update of the open-weights archive\n\n[Timer]\nOnCalendar=Mon 12:17\n"
                          "RandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n", encoding="utf-8")
         system_run("systemctl", "--user", "daemon-reload")
@@ -2916,15 +3036,24 @@ def auto_off(quiet=False):
                 system_run("launchctl", "bootout", f"gui/{os.getuid()}/{AGENT}")
             launchd_file().unlink()
     elif os.name == "nt":
-        if auto_state():
+        try:
             system_run("schtasks", "/delete", "/tn", TASK, "/f")
+        except AppError as error:
+            try:
+                system_run("schtasks", "/query", "/tn", TASK)
+            except AppError:
+                pass                                     # it had been removed by hand
+            else:
+                raise error
     else:
         service, timer = systemd_files()
         if timer.exists():
-            system_run("systemctl", "--user", "disable", "--now", timer.name)
+            with contextlib.suppress(AppError):          # it may have been removed by hand
+                system_run("systemctl", "--user", "disable", "--now", timer.name)
             timer.unlink()
             service.unlink(missing_ok=True)
-            system_run("systemctl", "--user", "daemon-reload")
+            with contextlib.suppress(AppError):
+                system_run("systemctl", "--user", "daemon-reload")
     auto_path("auto.json").unlink(missing_ok=True)
     if not quiet:
         print(t("auto_is_off"))
@@ -2962,7 +3091,13 @@ def windows_task(command):
 
 def auto_run(config):
     """What the weekly task does: finish what was left, then update. The result is kept for the menu."""
+    def note(good):
+        state = auto_state()
+        if state:                   # it may have been turned off meanwhile
+            write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good})
+
     good = False
+    note(False)                     # in case it is interrupted
     with open(auto_path("auto.log"), "w", encoding="utf-8") as log, \
             contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         print(datetime.now().strftime("%Y-%m-%d %H:%M"))
@@ -2972,9 +3107,10 @@ def auto_run(config):
         except (AppError, OSError) as error:
             good = False
             print(error)
-    state = auto_state()
-    if state:                       # it may have been turned off meanwhile
-        write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good})
+        except Exception:
+            good = False
+            traceback.print_exc()
+    note(good)
     return good
 
 
