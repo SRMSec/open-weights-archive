@@ -536,7 +536,7 @@ class PlanTests(Base):
               32: [("large", "a", 20e9), ("large-b", "b", 20e9), ("rare", "c", 20e9, 5)], 64: [("super-coder", "c", 45e9)]}
 
     def plan(self, budget, **settings):
-        self.config.override.update(memory_gb=32, **settings)
+        self.config.override.update({"memory_gb": 32, **settings})
 
         def recommend(config, gb, kind="chat", *args, **kwargs):
             if kind != "chat":
@@ -563,9 +563,9 @@ class PlanTests(Base):
             self.assertEqual(ow.tier_sizes(self.config), sizes)
 
     def test_code_focus_is_not_filled_with_general_models(self):
-        picks = [p["record"] for p in self.plan(5e12, focus="code") if p["record"] and p["record"]["kind"] == "chat"]
+        picks = [p["record"] for p in self.plan(5e12, focus="code", memory_gb=16) if p["record"] and p["record"]["kind"] == "chat"]
         self.assertTrue(any(r["role"][0] == "r_code_n" for r in picks))
-        self.assertTrue(all(r["role"][0] == "r_code_n" or r["role"][1]["n"] <= 32 for r in picks), picks)
+        self.assertTrue(all(r["role"][0] == "r_code_n" or r["role"][1]["n"] <= 16 for r in picks), picks)
 
     def test_code_focus_does_not_grow_with_every_update(self):
         library = ow.Library(self.config.folder)
