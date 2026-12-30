@@ -43,7 +43,7 @@ except ImportError:             # Windows
     fcntl = None
     import msvcrt
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 HF = "https://huggingface.co"
 GITHUB_API = "https://api.github.com"
 USER_AGENT = f"open-weights-archive/{VERSION}"
@@ -66,6 +66,7 @@ DEFAULTS = {
     "language": "auto",            # auto, en, es
     "memory_gb": 0,                # 0 = detect
     "focus": "varied",             # varied, mine (what this computer can run), code
+    "prefer": "quality",           # quality (Arena and benchmarks) or popularity
     "quality": "balanced",         # compact, balanced, high
     "results": 8,                  # models shown per list
     "speed_limit": 0,              # MB per second for downloads, 0 = no limit
@@ -82,9 +83,9 @@ DEFAULTS = {
     "exclude": ["uncensored", "abliterated", "heretic", "medical"],
 }
 CHOICES = {"language": ["auto", "en", "es"], "quality": ["compact", "balanced", "high"],
-           "software": ["all", "needed", "none"], "focus": ["varied", "mine", "code"]}
+           "software": ["all", "needed", "none"], "focus": ["varied", "mine", "code"], "prefer": ["quality", "popularity"]}
 GROUPS = [                         # how the settings menu is divided
-    ("g_models", ["focus", "memory_gb", "quality", "vision", "max_age_months", "publishers", "pinned", "exclude", "originals"]),
+    ("g_models", ["focus", "prefer", "memory_gb", "quality", "vision", "max_age_months", "publishers", "pinned", "exclude", "originals"]),
     ("g_software", ["software", "systems"]),
     ("g_disk", ["folder", "keep_free_gb", "speed_limit", "renew", "notify"]),
     ("g_screen", ["language", "results"]),
@@ -295,6 +296,7 @@ TEXT = {
     "gone": ("withdrawn online", "retirado de internet"),
     "gated_original": ("{repo}: the original weights need permission (HF_TOKEN) and were left out.",
                        "{repo}: los pesos originales requieren permiso (HF_TOKEN) y se han dejado fuera."),
+    "s_prefer": ("Choose models by", "Elegir los modelos por"),
     "s_focus": ("Models to choose", "Modelos que se eligen"),
     "s_speed_limit": ("Download limit in MB/s (0 = none)", "Límite de descarga en MB/s (0 = sin límite)"),
     "s_notify": ("Notify about automatic updates", "Avisar de la actualización automática"),
@@ -361,6 +363,15 @@ TEXT = {
     "bye": ("Bye!", "¡Hasta luego!"),
     "loading": ("Checking the latest models on Hugging Face...", "Consultando los modelos más recientes en Hugging Face..."),
     "none_found": ("No models found that fit in {mem} GB.", "No hay modelos que quepan en {mem} GB."),
+    "h_quality": ("Quality", "Calidad"), "q_code": ("{n} code", "{n} código"), "q_author": ("author", "autor"),
+    "q_note": ("Quality: points in Arena (arena.ai), where people vote without knowing which\n"
+               "model answers. \"code\" is its leaderboard for writing code, with another scale.\n"
+               "\"author\": only published benchmarks, usually by the author of the model.",
+               "Calidad: puntos en Arena (arena.ai), donde la gente vota sin saber qué modelo\n"
+               "responde. \"código\" es su clasificación para programar, con otra escala.\n"
+               "\"autor\": solo benchmarks publicados, normalmente por el autor del modelo."),
+    "q_missing": ("Arena could not be read now, so its votes are not taken into account.",
+                  "Ahora no se puede leer Arena, así que no se tienen en cuenta sus votos."),
     "h_model": ("Model", "Modelo"), "h_disk": ("Download", "Descarga"), "h_mem": ("Memory", "Memoria"),
     "h_quant": ("Version", "Versión"), "h_date": ("Date", "Fecha"), "h_lic": ("License", "Licencia"),
     "custom": ("custom*", "propia*"),
@@ -764,17 +775,17 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(SafeRedirect)
 
 
-def open_url(url, headers=None, token=True):
+def open_url(url, headers=None, token=True, timeout=60):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     if not token:
-        return OPENER.open(request, timeout=60)
+        return OPENER.open(request, timeout=timeout)
     token = os.environ.get("HF_TOKEN", "").strip()
     if token and url.startswith(HF + "/"):
         request.add_header("Authorization", f"Bearer {token}")
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if token and url.startswith(GITHUB_API + "/"):
         request.add_header("Authorization", f"Bearer {token}")
-    return OPENER.open(request, timeout=60)
+    return OPENER.open(request, timeout=timeout)
 
 
 def explain(error, url, repo=""):
@@ -796,8 +807,8 @@ _refreshed = set()      # addresses already asked for in this run
 _reached = set()        # sites that have answered in this run
 
 
-def fetch(url, repo="", refresh=False):
-    """GET with a cache on disk. Returns text."""
+def fetch(url, repo="", refresh=False, optional=False):
+    """GET with a cache on disk. Returns text. If it is optional, an old answer will do and it does not wait long."""
     refresh = refresh and url not in _refreshed
     _refreshed.add(url)
     cached = app_dir("cache") / (hashlib.sha256(url.encode()).hexdigest()[:32] + ".json")
@@ -809,16 +820,18 @@ def fetch(url, repo="", refresh=False):
     host = urllib.parse.urlsplit(url).netloc
     for wait in (1, 3, None):
         try:
-            with open_url(url) as response:
+            with open_url(url, timeout=20 if optional else 60) as response:
                 body = response.read().decode("utf-8")
             _reached.add(host)
             break
         except (OSError, ValueError, http.client.HTTPException) as error:
             problem = explain(error, url, repo)
-        if problem.limited and cached.exists():      # better an old answer than none
+        if (problem.limited or (optional and wait != 1)) and cached.exists():      # better an old answer than none
             return cached.read_text(encoding="utf-8")
         # Try again after a brief failure, but do not make people wait when there is no connection.
-        if wait is None or host not in _reached or 0 < problem.code < 500:
+        if optional and wait == 1 and not problem.limited:
+            continue
+        if wait is None or optional or host not in _reached or 0 < problem.code < 500:
             if not problem.code:
                 _reached.discard(host)
             raise problem
@@ -842,9 +855,9 @@ def fresh_json(url, token=False):
         raise explain(error, url) from None
 
 
-def fetch_json(url, repo="", refresh=False):
+def fetch_json(url, repo="", refresh=False, optional=False):
     try:
-        return json.loads(fetch(url, repo, refresh))
+        return json.loads(fetch(url, repo, refresh, optional))
     except ValueError:
         raise explain(None, url) from None
 
@@ -1006,11 +1019,124 @@ def get_model(repo, refresh=False):
     return load_details(to_model(fetch_json(f"{HF}/api/models/{repo}?{query}", repo, refresh)), refresh)
 
 
+# --------------------------------------------------------------------------
+# Quality. Arena is independent: people compare two answers without knowing which model
+# wrote them. The benchmarks published on Hugging Face mostly come from the authors of
+# each model, so they count for less.
+# --------------------------------------------------------------------------
+
+ARENA = "https://datasets-server.huggingface.co/filter"
+QUALITY_WEIGHT = 16        # a point is ten times more downloads
+BOARDS = {"chat": "text_style_control", "code": "webdev"}
+BENCHMARKS = {
+    "idavidrein/gpqa": "chat", "cais/hle": "chat", "tiger-lab/mmlu-pro": "chat", "allenai/ifbench_test": "chat",
+    "swe-bench/swe-bench_verified": "code", "scaleai/swe-bench_pro": "code",
+    "harborframework/terminal-bench-2.1": "code", "datacurve/deep-swe": "code",
+}
+SIZE_TOKEN = re.compile(r"[ae]?\d+(\.\d+)?[bm]")
+NOISE = {"it", "instruct", "mtp", "qat", "bf16", "fp8", "nvfp4", "max", "xhigh", "high", "thinking", "non", "instant"}
+_boards = {}            # what Arena answered in this run
+
+
+def name_key(name, sizes=True):
+    """The same key for the ways each site writes the name of a model."""
+    name, notes = re.sub(r"\(.*?\)", " ", name.lower()), " ".join(re.findall(r"\((.*?)\)", name.lower()))
+    words = [w for w in re.split(r"[\s_-]+", name) if w not in ("it", "instruct", "mtp", "qat", "bf16")]
+    words += [w for w in re.split(r"[\s,_-]+", notes) if w not in NOISE]
+    words = [re.sub(r"^20\d\d(\d{4})$", r"\1", w) for w in words]
+    return "".join(w for w in words if sizes or not SIZE_TOKEN.fullmatch(w))
+
+
+def arena_board(kind, refresh=False):
+    """Ratings of the open models in one Arena leaderboard, or nothing if it cannot be read in full."""
+    if kind not in _boards:
+        board, start, total = {}, 0, 1
+        try:
+            while start < total:
+                query = {"dataset": "lmarena-ai/leaderboard-dataset", "config": BOARDS[kind], "split": "latest",
+                         "where": "\"category\"='overall' AND \"license\"<>'Proprietary'", "offset": start, "length": 100}
+                page = fetch_json(f"{ARENA}?{urllib.parse.urlencode(query)}", refresh=refresh, optional=True)
+                total, start = int(page["num_rows_total"]), start + 100
+                for row in (r["row"] for r in page["rows"]):
+                    key = name_key(row["model_name"])
+                    board[key] = max(board.get(key, 0), float(row["rating"]))
+        except (AppError, KeyError, TypeError, ValueError):
+            board = {}
+        _boards[kind] = board
+    return _boards[kind]
+
+
+def reported_results(lab, refresh=False):
+    """Benchmark results published on Hugging Face for the models of a lab: {model: {benchmark: value}}."""
+    query = urllib.parse.urlencode({"author": lab, "sort": "downloads", "limit": 500, "expand[]": "evalResults"})
+    found = {}
+    try:
+        for model in fetch_json(f"{HF}/api/models?{query}", refresh=refresh, optional=True):
+            results = found.setdefault(model["id"].lower(), {})
+            for result in model.get("evalResults") or []:
+                data = result.get("data") or {}
+                name, value = str((data.get("dataset") or {}).get("id")).lower(), data.get("value")
+                if name in BENCHMARKS and isinstance(value, (int, float)):
+                    value = value * 100 if 0 < value <= 1 else value
+                    results[name] = min(value, results.get(name, value))     # the most cautious one
+    except (AppError, AttributeError, KeyError, TypeError):
+        pass
+    return found
+
+
+def rate(models, everything, pool, code=False, refresh=False):
+    """Give each model a quality from 0 to 1 and say where it comes from. 0.5 means unknown."""
+    boards = {kind: arena_board(kind, refresh) for kind in BOARDS}
+    labs = sorted({m["base"].split("/")[0] for m in models if m["base"] and m["downloads"] >= MIN_DOWNLOADS})
+    reported = {}
+    for found in pool.map(lambda lab: reported_results(lab, refresh), labs):
+        reported.update(found)
+    names = {m["base"].split("/")[-1] or m["name"] for m in everything}
+    siblings = {}
+    for name in names:
+        siblings.setdefault(name_key(name, sizes=False), set()).add(name_key(name))
+
+    def beats(value, others, scale):
+        return sum(1 / (1 + 10 ** ((other - value) / scale)) for other in others) / len(others)
+
+    def rating(model, board):
+        for name in (model["base"].split("/")[-1], model["name"]):
+            if name and name_key(name) in board:
+                return board[name_key(name)]
+            short = name_key(name, sizes=False)
+            if name and len(siblings.get(short, ())) == 1:     # Arena leaves out the size of some models
+                if short in board:
+                    return board[short]
+        return None
+
+    results = {m["repo"]: {k: v for k, v in reported.get(m["base"].lower(), {}).items() if not code or BENCHMARKS[k] == "code"}
+               for m in models}
+    for m in models:
+        evidence = [(0.3, 0.5)]
+        m["arena"], m["reported"] = None, False
+        for kind, board in boards.items():
+            value = rating(m, board)
+            if value is not None:
+                main = kind == ("code" if code else "chat")
+                evidence.append((1 if main else 0.4, beats(value, list(board.values()), 100)))
+                if main or not m["arena"]:
+                    m["arena"] = (kind, round(value))
+        wins = []
+        for name, value in results[m["repo"]].items():
+            others = [r[name] for repo, r in results.items() if name in r and repo != m["repo"]]
+            if len(others) >= 2:
+                wins.append(beats(value, others, 10))
+        if wins:
+            m["reported"] = True
+            evidence.append((0.25 * min(1, len(wins) / 3), sum(wins) / len(wins)))
+        m["rated"] = sum(w * q for w, q in evidence) / sum(w for w, _ in evidence)
+
+
 def score(model, budget):
-    """Popular now, recent, and making good use of the available memory."""
+    """Good, popular now, recent, and making good use of the available memory."""
     fill = min(1, model["params"] * 0.6 / budget) if model["task"] not in KINDS["embeddings"] | KINDS["speech"] else 0
     return (math.log10(model["downloads"] + 1) + 0.7 * math.log10(model["trending"] + 1)
-            - 0.12 * age_months(model) + 4 * fill)
+            - 0.12 * age_months(model) + 4 * fill + QUALITY_WEIGHT * model.get("rated", 0))
 
 
 def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=True, name=None):
@@ -1030,6 +1156,8 @@ def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=
                     local[m["family"]] = m
             for family, m in local.items():       # earlier publishers win
                 best.setdefault(family, m)
+        if kind == "chat" and config["prefer"] == "quality" and best:
+            rate(list(best.values()), [m for found in lists for m in found], pool, name is CODE, refresh)
         ranked = sorted(best.values(), key=lambda m: score(m, budget), reverse=True)
         result = _detailed(pool, [{"repo": r} for r in config["pinned"]] if kind == "chat" and pinned else [],
                            lambda m: get_model(m["repo"], refresh))
@@ -1793,8 +1921,9 @@ def plan(config, budget, library, refresh=False, software=True):
                 take(model, "r_code_n" if coder else "r_tier", n=gb)
         if number == 0:
             if not coders and "r_code" not in roles:
-                named = [m for gb in order for m in tiers[gb] if CODE.search(m["name"])]
-                model = best(named, min(left[0], budget * 0.3))
+                # They are looked for apart: they may not be among the best general models.
+                found = (best(fitting(gb, CODE), min(left[0], budget * 0.3)) for gb in order)
+                model = next(filter(None, found), None)
                 if model:
                     take(model, "r_code")
             if config["originals"]:
@@ -1832,10 +1961,21 @@ def role_name(record):
         return ""
 
 
+def quality_text(model):
+    if model.get("arena"):
+        kind, points = model["arena"]
+        return t("q_code", n=points) if kind == "code" else str(points)
+    return t("q_author") if model.get("reported") else "-"
+
+
 def print_plan(picks, total, budget):
-    width = max(18, min(44, shutil.get_terminal_size((100, 24)).columns - 58))
+    columns = shutil.get_terminal_size((100, 24)).columns
+    rated = any("rated" in p.get("model", {}) for p in picks)
+    wide = rated and columns >= 90          # in a narrow window it goes below the table
+    width = max(18, min(44, columns - (70 if wide else 58)))
+    title = f" {t('h_quality'):>11}" if wide else ""
     print(f"\n{bold(t('plan_title'))}\n")
-    print(bold(f"  #  {t('h_role'):<21} {t('h_model'):<{width}} {t('h_disk'):>9} {t('h_mem'):>9}  {t('h_lic')}"))
+    print(bold(f"  #  {t('h_role'):<21} {t('h_model'):<{width}} {t('h_disk'):>9} {t('h_mem'):>9}{title}  {t('h_lic')}"))
     for number, p in enumerate(picks, 1):
         record = p["record"]
         if not record and picks[number - 2]["record"]:
@@ -1848,10 +1988,18 @@ def print_plan(picks, total, budget):
         if len(name) > width:
             print(row + name)
             row, name = " " * len(row), ""
-        print(f"{row}{name:<{width}} {human(p['size']):>9} {memory:>9}  "
+        quality = f" {quality_text(p['model']) if 'model' in p else '-':>11}" if wide else ""
+        print(f"{row}{name:<{width}} {human(p['size']):>9} {memory:>9}{quality}  "
               f"{t('custom') if license_name in ('other', '?') else license_name}")
     if any(p["record"] and p["record"]["license"] in ("other", "?") for p in picks):
         print(dim(t("custom_note")))
+    if rated:
+        if not wide:
+            known = [(n, quality_text(p["model"])) for n, p in enumerate(picks, 1) if "rated" in p.get("model", {})]
+            print("\n" + t("h_quality") + ": " + ", ".join(f"#{n} {text}" for n, text in known if text != "-"))
+        print("\n".join(dim(line) for line in t("q_note").split("\n")))
+        if not all(_boards.values()):
+            print(yellow(t("q_missing")))
     print("\n" + t("plan_total", size=human(total), budget=human(budget)))
 
 
@@ -1991,7 +2139,10 @@ def renew(config, budget, ask):
     library = Library(config.folder)
     empty = Library(app_dir("cache") / "no-archive")
     empty.declined = library.declined
-    for pick, key in superseded(library, plan(config, budget, empty, software=False), config):
+    ideal = plan(config, budget, empty, software=False)
+    if config["prefer"] == "quality" and not all(_boards.values()):
+        return good                          # with part of the data missing, better not to replace anything
+    for pick, key in superseded(library, ideal, config):
         library = Library(config.folder)
         old = library.models.get(key)
         if not old:
@@ -3340,6 +3491,7 @@ def build_parser():
     p.add_argument("size", help="space to use, e.g. 500GB or 2TB")
     p.add_argument("--originals", action="store_true", help="also keep original weights")
     p.add_argument("--focus", choices=CHOICES["focus"], help="models to choose: varied, only what this computer can run, or code")
+    p.add_argument("--prefer", choices=CHOICES["prefer"], help="choose models by quality (Arena and benchmarks) or by popularity")
     p.add_argument("--software", choices=CHOICES["software"], help="software to keep: everything, only what the models need, or none")
     p.add_argument("--systems", metavar="NAMES", help=f"computers to keep software for: this, all, or {', '.join(SYSTEMS)}")
     p.add_argument("--dry-run", action="store_true", help="only show the proposal")
@@ -3391,7 +3543,7 @@ def run(args, config):
             return update(config, ask, size)
         if args.originals:
             config.override["originals"] = True
-        for key in ("focus", "software", "systems"):
+        for key in ("focus", "prefer", "software", "systems"):
             if getattr(args, key):
                 config.override[key] = parse_setting(key, getattr(args, key))
                 if not args.dry_run:                 # later updates follow the same choice

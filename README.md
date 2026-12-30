@@ -7,12 +7,12 @@ Keep an offline copy of open-weight models and the software to run them, sized t
 Open models get withdrawn, change license or become unavailable in some places. A copy on your own disk keeps working. You say how much space you can spare, and this script proposes a collection, downloads it, checks it, and leaves a folder that can be used without internet.
 
 ```
-  #  Purpose               Model                             Download    Memory  License
-  1  8 GB computers        Qwen3.5-9B                          6.3 GB    6.3 GB  apache-2.0
-  2  Search documents      embeddinggemma-2                    1.2 GB    1.2 GB  apache-2.0
-  4  32 GB computers       Qwen4-35B-A3B                      36.1 GB   24.6 GB  apache-2.0
-  9  256 GB computers      GLM-5.3-Flash                     200.8 GB  200.8 GB  mit
- 11  Writing code          Laguna-S-2.1                       48.4 GB   48.4 GB  openmdw-1.1
+  #  Purpose               Model                   Download    Memory     Quality  License
+  1  8 GB computers        Qwen3.5-9B                6.3 GB    6.3 GB      author  apache-2.0
+  2  Search documents      embeddinggemma-2          1.2 GB    1.2 GB           -  apache-2.0
+  4  32 GB computers       Qwen4-35B-A3B            36.1 GB   24.6 GB   1564 code  apache-2.0
+  9  256 GB computers      GLM-5.3-Flash           200.8 GB  200.8 GB        1475  mit
+ 12  32 GB computers       Muse-Glimmer-1.5-30B     25.6 GB   25.6 GB        1450  apache-2.0
 ```
 
 *Part of the proposal for 1 TB on a computer with 32 GB of memory, 30 December 2026.*
@@ -83,11 +83,16 @@ Use a disk formatted as exFAT, NTFS, APFS or ext4. FAT32 cannot hold files over 
 
 ## How it chooses
 
-There is no fixed list. It asks Hugging Face for the GGUF models of a few known publishers and spreads the space among sizes of computer (8 to 512 GB of memory), starting with yours, plus models for writing code, searching documents and transcribing speech. Within each group it looks at recent downloads and date, and it favors variety between the labs that make them.
+There is no fixed list. It asks Hugging Face for the GGUF models of a few known publishers and spreads the space among sizes of computer (8 to 512 GB of memory), starting with yours, plus models for writing code, searching documents and transcribing speech. Within each group it favors variety between the labs that make them, and it orders the models by:
+
+1. **Quality.** First, the votes in [Arena](https://arena.ai/leaderboard), where people compare two answers without knowing which model wrote them. Then, with less weight, benchmarks published on Hugging Face (GPQA, HLE, MMLU-Pro, IFBench, SWE-bench, Terminal-Bench and DeepSWE). Most of those come from the author of the model and nobody has verified them.
+2. **Popularity and date.** Recent downloads decide between models of similar quality, or when there is no data. Models with few downloads are left out.
+
+The proposal shows where the quality of each model comes from. Arena hardly includes small models, so for computers with little memory it depends on what the authors publish. The scores are for the original models; the compressed versions saved here lose a little. To choose by popularity only, set `prefer` to `popularity`.
 
 It also saves models too large for your computer, if they fit on the disk, because you may have a better one later. If you prefer only what your computer can run, or models for writing code, choose it when creating the archive. There are few dedicated code models and most need 32 GB of memory or more, so that choice adds some general ones your computer can run and may leave space unused.
 
-This is a filter by popularity and size. It does not test how good the models are. You can leave out any of them, pin the ones you want, or add others by hand.
+This script does not test the models itself. Models for searching documents and transcribing speech are chosen by popularity. You can leave out any of them, pin the ones you want, or add others by hand.
 
 *Download* and *Memory* can differ: some recent models include a large table that llama.cpp can read from disk.
 
@@ -120,6 +125,7 @@ Change them in the menu or with `config KEY VALUE`:
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` detects it (video memory, with an NVIDIA card) |
 | `focus` | `varied` | `varied` (computers of every size), `mine` (only what this one can run), `code` (for writing code) |
+| `prefer` | `quality` | `quality` (Arena and benchmarks) or `popularity` |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | models per list |
 | `speed_limit` | `0` | MB per second for downloads; `0` means no limit |

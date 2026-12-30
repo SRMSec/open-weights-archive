@@ -7,12 +7,12 @@ Guarda una copia sin conexión de modelos de pesos abiertos y del software para 
 Los modelos abiertos se retiran, cambian de licencia o dejan de estar disponibles en algunos sitios. Una copia en tu disco sigue funcionando. Dices cuánto espacio puedes dedicar y este script propone una colección, la descarga, la comprueba y deja una carpeta que se puede usar sin internet.
 
 ```
-  #  Para qué              Modelo                            Descarga   Memoria  Licencia
-  1  Equipos de 8 GB       Qwen3.5-9B                          6.3 GB    6.3 GB  apache-2.0
-  2  Buscar en documentos  embeddinggemma-2                    1.2 GB    1.2 GB  apache-2.0
-  4  Equipos de 32 GB      Qwen4-35B-A3B                      36.1 GB   24.6 GB  apache-2.0
-  9  Equipos de 256 GB     GLM-5.3-Flash                     200.8 GB  200.8 GB  mit
- 11  Programar             Laguna-S-2.1                       48.4 GB   48.4 GB  openmdw-1.1
+  #  Para qué              Modelo                  Descarga   Memoria     Calidad  Licencia
+  1  Equipos de 8 GB       Qwen3.5-9B                6.3 GB    6.3 GB       autor  apache-2.0
+  2  Buscar en documentos  embeddinggemma-2          1.2 GB    1.2 GB           -  apache-2.0
+  4  Equipos de 32 GB      Qwen4-35B-A3B            36.1 GB   24.6 GB 1564 código  apache-2.0
+  9  Equipos de 256 GB     GLM-5.3-Flash           200.8 GB  200.8 GB        1475  mit
+ 12  Equipos de 32 GB      Muse-Glimmer-1.5-30B     25.6 GB   25.6 GB        1450  apache-2.0
 ```
 
 *Parte de la propuesta para 1 TB en un equipo con 32 GB de memoria, 30 de diciembre de 2026.*
@@ -83,11 +83,16 @@ Usa un disco en formato exFAT, NTFS, APFS o ext4. FAT32 no admite ficheros de m�
 
 ## Cómo elige
 
-No hay una lista fija. Pide a Hugging Face los modelos GGUF de unos pocos publicadores conocidos y reparte el espacio entre tamaños de equipo (de 8 a 512 GB de memoria), empezando por el tuyo, más modelos para programar, buscar en documentos y transcribir voz. Dentro de cada grupo mira las descargas recientes y la fecha, y favorece la variedad entre los laboratorios que los crean.
+No hay una lista fija. Pide a Hugging Face los modelos GGUF de unos pocos publicadores conocidos y reparte el espacio entre tamaños de equipo (de 8 a 512 GB de memoria), empezando por el tuyo, más modelos para programar, buscar en documentos y transcribir voz. Dentro de cada grupo favorece la variedad entre los laboratorios que los crean, y ordena los modelos por:
+
+1. **Calidad.** Primero, los votos de [Arena](https://arena.ai/leaderboard), donde la gente compara dos respuestas sin saber qué modelo las escribió. Después, con menos peso, los benchmarks publicados en Hugging Face (GPQA, HLE, MMLU-Pro, IFBench, SWE-bench, Terminal-Bench y DeepSWE). La mayoría los publica el autor del modelo y nadie los ha verificado.
+2. **Popularidad y fecha.** Las descargas recientes deciden entre modelos de calidad parecida, o cuando no hay datos. Los modelos con pocas descargas quedan fuera.
+
+La propuesta indica de dónde sale la calidad de cada modelo. Arena apenas incluye modelos pequeños, así que para equipos con poca memoria depende de lo que publican los autores. Las notas son de los modelos originales; las versiones comprimidas que se guardan aquí pierden un poco. Para elegir solo por popularidad, cambia `prefer` a `popularity`.
 
 También guarda modelos demasiado grandes para tu equipo, si caben en el disco, porque quizá más adelante tengas uno mejor. Si prefieres solo lo que mueve tu equipo, o modelos para programar, elígelo al crear el archivo. Hay pocos modelos específicos para código y la mayoría piden 32 GB de memoria o más, así que esa opción añade algunos generales que mueva tu equipo y puede dejar espacio sin usar.
 
-Es un filtro por popularidad y tamaño. No prueba lo buenos que son los modelos. Puedes dejar fuera cualquiera, fijar los que quieras o añadir otros a mano.
+El script no prueba los modelos por su cuenta. Los modelos para buscar en documentos y transcribir voz se eligen por popularidad. Puedes dejar fuera cualquiera, fijar los que quieras o añadir otros a mano.
 
 *Descarga* y *Memoria* pueden ser distintas: algunos modelos recientes incluyen una tabla grande que llama.cpp puede leer del disco.
 
@@ -120,6 +125,7 @@ Se cambian en el menú o con `config CLAVE VALOR`:
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` la detecta (la de vídeo, con una tarjeta NVIDIA) |
 | `focus` | `varied` | `varied` (equipos de todos los tamaños), `mine` (solo lo que mueve este), `code` (para programar) |
+| `prefer` | `quality` | `quality` (Arena y benchmarks) o `popularity` (popularidad) |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | modelos por lista |
 | `speed_limit` | `0` | MB por segundo al descargar; `0` es sin límite |

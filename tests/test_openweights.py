@@ -532,6 +532,69 @@ class CatalogTests(Base):
                 ow.check_repo(bad)
 
 
+class QualityTests(Base):
+    def models(self, *names, downloads=10 ** 6):
+        return [ow.to_model({"id": f"unsloth/{n.split('/')[1]}-GGUF", "downloads": downloads, "tags": [f"base_model:quantized:{n}"],
+                             "gguf": {"total": 9 * 10 ** 9}}) for n in names]
+
+    def rate(self, models, chat=None, coding=None, reported=None, everything=None, **values):
+        boards = {"chat": chat or {}, "code": coding or {}}
+        with mock.patch.object(ow, "arena_board", lambda kind, refresh=False: {ow.name_key(k): v for k, v in boards[kind].items()}), \
+                mock.patch.object(ow, "reported_results", lambda lab, refresh=False: reported or {}), \
+                ow.concurrent.futures.ThreadPoolExecutor(2) as pool:
+            ow.rate(models, everything or models, pool, **values)
+        return [m["rated"] for m in models]
+
+    def test_names(self):
+        for one, other in (("Gemma 4 26B A4B", "gemma-4-26B-A4B-it"), ("GLM-5.3 (Max)", "GLM-5.3"),
+                           ("DeepSeek-V4.1-Flash-20261214 (Max)", "DeepSeek-V4.1-Flash-1214"),
+                           ("Qwen3-30B-A3B-Instruct (2507)", "Qwen3-30B-A3B-Instruct-2507")):
+            self.assertEqual(ow.name_key(one), ow.name_key(other))
+        for one, other in (("DeepSeek-V4-Flash", "DeepSeek-V4-Flash-0731"), ("GLM-4.7-Flash", "GLM-4.7-Flash-REAP-23B-A3B"),
+                           ("Qwen3.5-27B", "Qwen3.5-9B"), ("DeepSeek-V4-Pro Preview (High)", "DeepSeek-V4-Pro")):
+            self.assertNotEqual(ow.name_key(one), ow.name_key(other))
+
+    def test_arena_counts_more_than_what_authors_say(self):
+        models = self.models("a/voted-9B", "b/boaster-9B", "c/other-9B", "d/another-9B", "e/unknown-9B")
+        reported = {f"{lab}/{name}-9b": {"cais/hle": value, "idavidrein/gpqa": value, "tiger-lab/mmlu-pro": value}
+                    for lab, name, value in (("b", "boaster", 100), ("c", "other", 20), ("d", "another", 10))}
+        voted, boaster, other, another, unknown = self.rate(models, {"voted 9B": 1450, **{f"x{n}": 1300 + n for n in range(20)}}, reported=reported)
+        self.assertTrue(voted > boaster > unknown > another)
+        self.assertEqual(unknown, 0.5)
+        self.assertEqual([ow.quality_text(m) for m in models], ["1450", "author", "author", "author", "-"])
+
+    def test_a_name_without_size_is_used_only_if_there_is_one_size(self):
+        small, large = self.models("a/glimmer-9B", "a/glimmer-30B")
+        self.rate([small], {"Glimmer": 1450, "x": 1200}, everything=[small, large])
+        self.assertIsNone(small["arena"])
+        self.rate([large], {"Glimmer": 1450, "x": 1200}, everything=[large])
+        self.assertEqual(large["arena"], ("chat", 1450))
+
+    def test_code_board_leads_for_code(self):
+        models = self.models("a/one-9B", "a/two-9B")
+        boards = {"chat": {"one-9B": 1500, "two-9B": 1200}, "coding": {"one-9B": 1200, "two-9B": 1500}}
+        one, two = self.rate(models, **boards)
+        self.assertGreater(one, two)
+        one, two = self.rate(models, **boards, code=True)
+        self.assertGreater(two, one)
+
+    def test_unreadable_sites_are_not_an_error(self):
+        half = {"num_rows_total": 150, "rows": [{"row": {"model_name": "a", "rating": 1}}]}
+        for answers in (ow.HttpError("x"), [half, ow.HttpError("x")], [{"error": "x"}], [[]]):
+            with mock.patch.object(ow, "_boards", {}), mock.patch.object(ow, "fetch_json", side_effect=answers):
+                self.assertEqual(ow.arena_board("chat"), {})             # half a leaderboard would mislead
+        for answers in (ow.HttpError("x"), [{"error": "x"}], [[{"id": "a/b", "evalResults": [{"error": "x"}, {"data": {"value": 1}}]}]]):
+            with mock.patch.object(ow, "fetch_json", side_effect=answers):
+                self.assertFalse(any(ow.reported_results("a").values()))
+
+    def test_nothing_is_replaced_without_arena(self):
+        with mock.patch.object(ow, "plan", return_value=[]), mock.patch.object(ow, "superseded", return_value=[]) as superseded:
+            for boards, calls in (({"chat": {}, "code": {"a": 1}}, 0), ({"chat": {"a": 1}, "code": {"a": 1}}, 1)):
+                with mock.patch.object(ow, "_boards", boards):
+                    ow.renew(self.config, 1e12, ask=False)
+                self.assertEqual(superseded.call_count, calls)
+
+
 class PlanTests(Base):
     MODELS = {8: [("small", "a", 5e9), ("small-b", "b", 5e9)], 16: [("medium", "a", 10e9)],
               32: [("large", "a", 20e9), ("large-b", "b", 20e9), ("rare", "c", 20e9, 5)], 64: [("super-coder", "c", 45e9)]}
@@ -543,7 +606,8 @@ class PlanTests(Base):
             if kind != "chat":
                 return [candidate(kind, "e", 1e9)]
             name = kwargs.get("name")
-            return [candidate(*m) for m in self.MODELS.get(gb, []) if not name or name.search(m[0])]
+            # Like the real one with many models: code ones only appear if they are asked for.
+            return [candidate(*m) for m in self.MODELS.get(gb, []) if bool(name) == bool(ow.CODE.search(m[0]))]
         app = {"path": "software/llamacpp/b1/x.zip", "size": 10 ** 8, "sha256": "y", "url": "https://x/x.zip", "systems": ["linux-x64"]}
         with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "app_items", lambda a, systems, refresh=False: [app] if a["id"] == "llamacpp" else []):
             return ow.plan(self.config, budget, ow.Library(self.config.folder))
@@ -853,6 +917,13 @@ class FetchTests(Base):
             self.assertEqual(self.fetch(broken(429)), (429, 1))
             self.assertEqual(self.fetch(OSError(), OSError(), OSError()), (0, 3))
             self.assertEqual(self.fetch(OSError()), (0, 1))
+
+    def test_an_old_answer_is_enough_for_what_is_optional(self):
+        def ask(*answers):
+            with mock.patch.object(ow, "_refreshed", set()), mock.patch.object(ow, "open_url", side_effect=answers) as opened:
+                return ow.fetch("https://y.test/", refresh=True, optional=True), opened.call_count
+        self.assertEqual(ask(OSError(), io.BytesIO(b"a")), ("a", 2))
+        self.assertEqual(ask(OSError(), OSError()), ("a", 2))
 
 
 class EngineTests(Base):
