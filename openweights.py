@@ -1771,11 +1771,13 @@ def plan(config, budget, library, refresh=False, software=True):
             if model:
                 take(model, "r_" + kind, kind)
     order = sorted(tiers, key=lambda gb: abs(math.log2(gb / config.memory)))
+    held = {m["role"][1].get("n") for m in library.models.values()
+            if m["role"][0] in ("r_tier", "r_code_n") and isinstance(m["role"][1], dict)}
     for number in range(ROUNDS):
         for gb in order:
             coder = best(coders.get(gb, []), min(left[0], budget * 0.5))
             # For code, general models only complete the sizes that this computer can run.
-            general = config["focus"] != "code" or (number == 0 and gb <= config.memory)
+            general = config["focus"] != "code" or (number == 0 and gb <= config.memory and gb not in held)
             model = coder or (best(tiers[gb], min(left[0], budget * 0.5)) if general else None)
             if model:
                 take(model, "r_code_n" if coder else "r_tier", n=gb)

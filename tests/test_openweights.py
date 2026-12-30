@@ -541,7 +541,8 @@ class PlanTests(Base):
         def recommend(config, gb, kind="chat", *args, **kwargs):
             if kind != "chat":
                 return [candidate(kind, "e", 1e9)]
-            return [candidate(*m) for m in self.MODELS.get(gb, [])]
+            name = kwargs.get("name")
+            return [candidate(*m) for m in self.MODELS.get(gb, []) if not name or name.search(m[0])]
         app = {"path": "software/llamacpp/b1/x.zip", "size": 10 ** 8, "sha256": "y", "url": "https://x/x.zip", "systems": ["linux-x64"]}
         with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "app_items", lambda a, systems, refresh=False: [app] if a["id"] == "llamacpp" else []):
             return ow.plan(self.config, budget, ow.Library(self.config.folder))
@@ -565,6 +566,16 @@ class PlanTests(Base):
         picks = [p["record"] for p in self.plan(5e12, focus="code") if p["record"] and p["record"]["kind"] == "chat"]
         self.assertTrue(any(r["role"][0] == "r_code_n" for r in picks))
         self.assertTrue(all(r["role"][0] == "r_code_n" or r["role"][1]["n"] <= 32 for r in picks), picks)
+
+    def test_code_focus_does_not_grow_with_every_update(self):
+        library = ow.Library(self.config.folder)
+        first = self.plan(5e12, focus="code")
+        library.models = {p["key"]: p["record"] for p in first if p["record"]}
+        library.files = {i["path"]: {"url": ow.HF + "/x", **i, "sha256": "1" * 64, "done": True} for p in first if p["record"]
+                         for i in p["items"]}
+        library.save()
+        self.assertEqual(len(ow.Library(self.config.folder).models), len(library.models))
+        self.assertEqual([n for n in self.names(self.plan(5e12, focus="code")) if n != "software"], [])
 
     def test_notifications_can_be_turned_off_and_never_fail(self):
         with mock.patch.object(ow.subprocess, "run", side_effect=OSError) as run:
