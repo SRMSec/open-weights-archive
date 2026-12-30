@@ -65,7 +65,7 @@ Las apps que sabemos que descargan su motor al abrirlas por primera vez se queda
 
 ## Actualización automática
 
-*Actualización automática* añade una tarea semanal a tu sistema (launchd, systemd o el Programador de tareas), sin permisos de administrador. Termina las descargas pendientes, avisa de los modelos retirados y trae modelos nuevos y versiones nuevas del software. El menú muestra cómo fue la última vez.
+*Actualización automática* añade una tarea semanal a tu sistema (launchd, systemd o el Programador de tareas), sin permisos de administrador. Termina las descargas pendientes, avisa de los modelos retirados y trae modelos nuevos y versiones nuevas del software. Un aviso del sistema te dice si se retira un modelo o falla una actualización, y el menú muestra cómo fue la última vez.
 
 - **Software:** se añade la versión nueva y la anterior se queda si cabe. Las más antiguas se borran.
 - **Modelos:** se añaden nuevos mientras haya espacio. Cuando se llena, tú eliges: conservarlo todo, o sustituir los modelos superados por otros más nuevos del mismo grupo de tamaño. Un modelo solo se borra cuando el nuevo está completo y comprobado, así que los dos deben caber un tiempo en el disco, y solo si cualquiera puede descargarlo todavía. Los fijados y los añadidos a mano nunca se sustituyen.
@@ -85,7 +85,7 @@ Usa un disco en formato exFAT, NTFS, APFS o ext4. FAT32 no admite ficheros de m�
 
 No hay una lista fija. Pide a Hugging Face los modelos GGUF de unos pocos publicadores conocidos y reparte el espacio entre tamaños de equipo (de 8 a 512 GB de memoria), empezando por el tuyo, más modelos para programar, buscar en documentos y transcribir voz. Dentro de cada grupo mira las descargas recientes y la fecha, y favorece la variedad entre los laboratorios que los crean.
 
-También guarda modelos demasiado grandes para tu equipo, si caben en el disco, porque quizá más adelante tengas uno mejor.
+También guarda modelos demasiado grandes para tu equipo, si caben en el disco, porque quizá más adelante tengas uno mejor. Si prefieres solo lo que mueve tu equipo, o sobre todo modelos para programar, elígelo al crear el archivo.
 
 Es un filtro por popularidad y tamaño. No prueba lo buenos que son los modelos. Puedes dejar fuera cualquiera, fijar los que quieras o añadir otros a mano.
 
@@ -119,8 +119,11 @@ Se cambian en el menú o con `config CLAVE VALOR`:
 | `folder` | `~/open-weights-archive` | dónde está el archivo |
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` la detecta (la de vídeo, con una tarjeta NVIDIA) |
+| `focus` | `varied` | `varied` (equipos de todos los tamaños), `mine` (solo lo que mueve este), `code` (sobre todo para programar) |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | modelos por lista |
+| `speed_limit` | `0` | MB por segundo al descargar; `0` es sin límite |
+| `notify` | `yes` | avisos del sistema de la actualización automática |
 | `keep_free_gb` | `20` | espacio de disco que no usará |
 | `vision` | `yes` | incluye el módulo de imágenes, si lo hay |
 | `max_age_months` | `12` | oculta modelos de chat más antiguos |

@@ -65,7 +65,7 @@ Apps known to download their engine the first time you open them are left out, b
 
 ## Automatic updates
 
-*Automatic updates* adds a weekly task to your system (launchd, systemd or Task Scheduler), without administrator rights. It finishes pending downloads, tells you which models were withdrawn, and brings new models and new versions of the software. The menu shows how the last run went.
+*Automatic updates* adds a weekly task to your system (launchd, systemd or Task Scheduler), without administrator rights. It finishes pending downloads, tells you which models were withdrawn, and brings new models and new versions of the software. You get a system notification if a model is withdrawn or an update fails, and the menu shows how the last run went.
 
 - **Software:** the new version is added and the previous one stays if it fits. Older ones are deleted.
 - **Models:** new ones are added while there is space. When it is full you choose: keep everything, or replace superseded models with newer ones of the same size group. A model is only deleted once the new one is complete and checked, so both must fit on the disk for a while, and only if anyone can still download it. Models pinned or added by hand are never replaced.
@@ -85,7 +85,7 @@ Use a disk formatted as exFAT, NTFS, APFS or ext4. FAT32 cannot hold files over 
 
 There is no fixed list. It asks Hugging Face for the GGUF models of a few known publishers and spreads the space among sizes of computer (8 to 512 GB of memory), starting with yours, plus models for writing code, searching documents and transcribing speech. Within each group it looks at recent downloads and date, and it favors variety between the labs that make them.
 
-It also saves models too large for your computer, if they fit on the disk, because you may have a better one later.
+It also saves models too large for your computer, if they fit on the disk, because you may have a better one later. If you prefer only what your computer can run, or mostly models for writing code, choose it when creating the archive.
 
 This is a filter by popularity and size. It does not test how good the models are. You can leave out any of them, pin the ones you want, or add others by hand.
 
@@ -119,8 +119,11 @@ Change them in the menu or with `config KEY VALUE`:
 | `folder` | `~/open-weights-archive` | where the archive is |
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` detects it (video memory, with an NVIDIA card) |
+| `focus` | `varied` | `varied` (computers of every size), `mine` (only what this one can run), `code` (mostly for writing code) |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | models per list |
+| `speed_limit` | `0` | MB per second for downloads; `0` means no limit |
+| `notify` | `yes` | system notifications from the automatic updates |
 | `keep_free_gb` | `20` | disk space it will not use |
 | `vision` | `yes` | include the image module, if there is one |
 | `max_age_months` | `12` | hides older chat models |

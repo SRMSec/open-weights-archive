@@ -108,6 +108,20 @@ class DownloadTests(Base):
         self.assertEqual(Handler.seen[0][1]["Range"], "bytes=1000-")
         self.assertEqual(self.target.read_bytes(), DATA)
 
+    def test_speed_limit(self):
+        now = [0.0]
+        with mock.patch.object(ow.time, "monotonic", lambda: now[0]), \
+                mock.patch.object(ow.time, "sleep", side_effect=lambda s: now.__setitem__(0, now[0] + s)):
+            progress = ow.Progress(50e6, 1, limit=5)
+            progress.start(1, "x", 50e6, 0)
+            for _ in range(20):
+                progress.advance(1e6)
+            self.assertAlmostEqual(now[0], 4)
+            now[0] += 100                            # a pause is not made up for later
+            for _ in range(5):
+                progress.advance(1e6)
+            self.assertAlmostEqual(now[0], 105)
+
     def test_server_without_range_support(self):
         self.target.parent.mkdir(parents=True)
         ow.part_path(self.target).write_bytes(DATA[:1000])
@@ -371,6 +385,10 @@ class DownloadTests(Base):
         self.two_files()
         with mock.patch.dict(os.environ, {"OPENWEIGHTS_HOME": str(self.root / "home")}):
             ow.write_json(ow.auto_path("auto.json"), {"folder": "x"})
+            texts = []
+            patch = mock.patch.object(ow, "notify", lambda config, text: texts.append(text))
+            patch.start()
+            self.addCleanup(patch.stop)
             with mock.patch.object(ow, "update", side_effect=ow.AppError("no internet")):
                 self.assertFalse(ow.auto_run(self.config))
             self.assertIn("no internet", "".join(str(c) for c in print.call_args_list))
@@ -379,8 +397,17 @@ class DownloadTests(Base):
             with mock.patch.object(ow, "update", side_effect=KeyError("bug")), mock.patch.object(ow.traceback, "print_exc"):
                 self.assertFalse(ow.auto_run(self.config))
             self.assertFalse(ow.auto_state()["ok"])
-            with mock.patch.object(ow, "update", return_value=True):
-                self.assertTrue(ow.auto_run(self.config))
+            self.assertEqual(texts, [ow.t("note_failed")] * 2)
+
+            def update(config, ask):
+                library = ow.Library(config.folder)
+                library.models["m"]["online"] = False
+                library.save()
+                return True
+            for _ in range(2):                       # it is said once, not every week
+                with mock.patch.object(ow, "update", update):
+                    self.assertTrue(ow.auto_run(self.config))
+            self.assertEqual(texts[2:], [ow.t("note_gone", n="m")])
             self.assertTrue(ow.auto_state()["ok"])
 
     def test_archive_explains_itself(self):
@@ -518,6 +545,31 @@ class PlanTests(Base):
         app = {"path": "software/llamacpp/b1/x.zip", "size": 10 ** 8, "sha256": "y", "url": "https://x/x.zip", "systems": ["linux-x64"]}
         with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "app_items", lambda a, systems, refresh=False: [app] if a["id"] == "llamacpp" else []):
             return ow.plan(self.config, budget, ow.Library(self.config.folder))
+
+    def test_helpers_of_image_generators_are_not_chat_models(self):
+        raw = {"id": "unsloth/x-9B-GGUF", "downloads": 10 ** 6, "pipeline_tag": "image-text-to-text", "tags": ["gguf"],
+               "createdAt": ow.datetime.now(ow.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+               "gguf": {"total": 9 * 10 ** 9, "chat_template": "x", "context_length": 8192}}
+        self.assertTrue(ow._wanted(ow.to_model(raw), "chat", self.config, 20e9))
+        raw["tags"].append("text-to-image")
+        self.assertFalse(ow._wanted(ow.to_model(raw), "chat", self.config, 20e9))
+
+    def test_focus(self):
+        roles = {p["record"]["role"][1].get("n") for p in self.plan(500e9, focus="mine") if p["record"]}
+        self.assertEqual(roles - {None}, {8, 16, 32})
+        for memory, sizes in ((32, [8, 16, 32]), (24, [8, 16, 24]), (36, [8, 16, 32]), (4, [4])):
+            self.config.override.update(focus="mine", memory_gb=memory)
+            self.assertEqual(ow.tier_sizes(self.config), sizes)
+
+    def test_notifications_can_be_turned_off_and_never_fail(self):
+        with mock.patch.object(ow.subprocess, "run", side_effect=OSError) as run:
+            ow.notify(self.config, "x")
+            self.config.override["notify"] = False
+            ow.notify(self.config, "x")
+        self.assertEqual(run.call_count, 1)
+
+    def test_every_setting_is_in_the_menu(self):
+        self.assertEqual(sorted(k for _, group in ow.GROUPS for k in group), sorted(ow.DEFAULTS))
 
     def names(self, picks):
         return [p["record"]["name"] if p["record"] else "software" for p in picks]
@@ -755,9 +807,9 @@ class PlanTests(Base):
                 ow.check_online(library)
 
     def test_sizes(self):
-        for text, size in {"500": 500e9, "500 GB": 500e9, "1,5tb": 1.5e12, "2 T": 2e12}.items():
+        for text, size in {"500": 500e9, "500 GB": 500e9, "1,5tb": 1.5e12, "2 T": 2e12, "500MB": 5e8, "5 m": 5e6}.items():
             self.assertEqual(ow.parse_size(text), size)
-        for bad in ("", "0", "x", "-5", "5 MB"):
+        for bad in ("", "0", "x", "-5", "5 KB"):
             self.assertIsNone(ow.parse_size(bad), bad)
 
 

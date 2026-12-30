@@ -65,8 +65,11 @@ DEFAULTS = {
     "folder": "~/open-weights-archive",
     "language": "auto",            # auto, en, es
     "memory_gb": 0,                # 0 = detect
+    "focus": "varied",             # varied, mine (what this computer can run), code
     "quality": "balanced",         # compact, balanced, high
     "results": 8,                  # models shown per list
+    "speed_limit": 0,              # MB per second for downloads, 0 = no limit
+    "notify": True,                # system notifications from the automatic updates
     "keep_free_gb": 20,            # disk space never touched
     "vision": True,                # also download the image module (mmproj)
     "max_age_months": 12,          # hide chat models older than this
@@ -79,7 +82,13 @@ DEFAULTS = {
     "exclude": ["uncensored", "abliterated", "heretic", "medical"],
 }
 CHOICES = {"language": ["auto", "en", "es"], "quality": ["compact", "balanced", "high"],
-           "software": ["all", "needed", "none"]}
+           "software": ["all", "needed", "none"], "focus": ["varied", "mine", "code"]}
+GROUPS = [                         # how the settings menu is divided
+    ("g_models", ["focus", "memory_gb", "quality", "vision", "max_age_months", "publishers", "pinned", "exclude", "originals"]),
+    ("g_software", ["software", "systems"]),
+    ("g_disk", ["folder", "keep_free_gb", "speed_limit", "renew", "notify"]),
+    ("g_screen", ["language", "results"]),
+]
 
 KINDS = {
     "chat": {"text-generation", "image-text-to-text", "any-to-any"},
@@ -286,6 +295,23 @@ TEXT = {
     "gone": ("withdrawn online", "retirado de internet"),
     "gated_original": ("{repo}: the original weights need permission (HF_TOKEN) and were left out.",
                        "{repo}: los pesos originales requieren permiso (HF_TOKEN) y se han dejado fuera."),
+    "s_focus": ("Models to choose", "Modelos que se eligen"),
+    "s_speed_limit": ("Download limit in MB/s (0 = none)", "Límite de descarga en MB/s (0 = sin límite)"),
+    "s_notify": ("Notify about automatic updates", "Avisar de la actualización automática"),
+    "g_models": ("Models", "Modelos"), "g_software": ("Software", "Software"),
+    "g_disk": ("Disk, downloads and updates", "Disco, descargas y actualización"), "g_screen": ("Screen", "Pantalla"),
+    "ask_focus": ("Which models interest you", "Qué modelos te interesan"),
+    "focus_varied": ("Varied, for computers of every size. The best choice for a backup",
+                     "Variados, para equipos de todos los tamaños. Lo mejor como copia de seguridad"),
+    "focus_mine": ("Only what this computer can run ({n} GB of memory)", "Solo lo que mueve este equipo ({n} GB de memoria)"),
+    "focus_code": ("Mostly for writing code", "Sobre todo para programar"),
+    "r_code_n": ("Code on {n} GB", "Programar en {n} GB"),
+    "note_gone": ("No longer publicly available: {n}. Your copy is still in the archive.",
+                  "Ya no está disponible públicamente: {n}. Tu copia sigue en el archivo."),
+    "note_failed": ("The update did not finish. Open the script to see why.",
+                    "La actualización no terminó bien. Abre el script para ver el motivo."),
+    "note_on": ("You will be notified here if a model is withdrawn or an update fails.",
+                "Aquí te avisaremos si se retira un modelo o falla una actualización."),
     "s_systems": ("Keep apps for (this, all or names)", "Guardar apps para (this, all o nombres)"),
     "s_software": ("Software to keep", "Software que se guarda"),
     "s_renew": ("Replace superseded models when updating", "Sustituir modelos superados al actualizar"),
@@ -823,6 +849,8 @@ SPLIT = re.compile(r"-(\d{5})-of-(\d{5})$")
 HELPER = re.compile(r"(^|/)(mtp|dflash|dspark|draft|imatrix|engram)[-_./]", re.I)
 DOCS = re.compile(r"^(README|LICEN[SC]E|NOTICE|USAGE_POLICY)[\w-]*(\.(md|txt))?$", re.I)
 MIN_DOWNLOADS = 20000      # monthly; the archive skips models that hardly anyone uses
+# Tags of models that look like chat but only assist an image or video generator.
+HELPERS = {"text-to-image", "image-to-image", "image-editing", "text-to-video", "prompt-upsampling", "prompt-rewriting"}
 CODE = re.compile(r"cod(e|er|ing)\b|devstral|laguna", re.I)
 LORA = re.compile(r"(^|[-_./])lora([-_./]|$)", re.I)
 LINK = re.compile(r"(https?://)?(www\.)?(huggingface\.co|hf\.co)/", re.I)
@@ -975,7 +1003,7 @@ def score(model, budget):
             - 0.12 * age_months(model) + 4 * fill)
 
 
-def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=True):
+def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=True, name=None):
     limit = limit or config["results"]
     budget = memory_budget(memory_gb)
     publishers = config["publishers"]
@@ -985,7 +1013,7 @@ def recommend(config, memory_gb, kind="chat", refresh=False, limit=None, pinned=
         for found in lists:
             local = {}
             for m in found:
-                if not _wanted(m, kind, config, budget):
+                if not _wanted(m, kind, config, budget) or (name and not name.search(m["name"])):
                     continue
                 current = local.get(m["family"])
                 if current is None or m["downloads"] > current["downloads"]:
@@ -1018,7 +1046,7 @@ def _wanted(m, kind, config, budget):
         return False
     if kind != "chat":
         return m["task"] in KINDS[kind]
-    if m["task"] is not None and m["task"] not in KINDS["chat"]:
+    if (m["task"] is not None and m["task"] not in KINDS["chat"]) or HELPERS & set(m["tags"]):
         return False
     # 0.45 bytes per parameter is about 3 bits; the margin covers on-disk tables.
     return m["chat"] and bool(m["context"]) and age_months(m) <= config["max_age_months"] and m["params"] * 0.45 <= budget * 1.5
@@ -1277,12 +1305,14 @@ def place(picks, library):
 class Progress:
     """One line with the current file and the total."""
 
-    def __init__(self, total, count):
+    def __init__(self, total, count, limit=0):
         self.total, self.count = max(total, 1), count
         self.received = 0
         self.tty = sys.stdout.isatty()
         self.samples = []
         self.last = 0
+        self.limit = limit * 1e6
+        self.free_at = 0.0
 
     def start(self, index, name, size, have):
         self.index, self.name, self.size, self.have = index, name.rsplit("/", 1)[-1], max(size, 1), have
@@ -1293,6 +1323,10 @@ class Progress:
         self.have += amount
         self.received += amount
         self.draw()
+        if self.limit:              # each block delays the next one; pauses are not made up for later
+            now = time.monotonic()
+            self.free_at = max(self.free_at, now) + amount / self.limit
+            time.sleep(max(0, self.free_at - now))
 
     def draw(self, force=False):
         now = time.monotonic()
@@ -1459,7 +1493,7 @@ def _download(items, config, ask=True, models=None, brief=False):
         library.models[key] = {"added": datetime.now().strftime("%Y-%m-%d"), "online": True, **record}
     library.declined -= {i["path"].split("/")[1] for i in items if i["path"].startswith("software/")}
     library.add(todo)
-    progress, errors = Progress(need, len(todo)), 0
+    progress, errors = Progress(need, len(todo), config["speed_limit"]), 0
     try:
         for index, item in enumerate(todo, 1):
             target = safe_path(config.folder, item["path"])
@@ -1652,6 +1686,15 @@ TIERS = [8, 16, 32, 64, 128, 256, 512]
 ROUNDS = 4
 
 
+def tier_sizes(config):
+    """Memory sizes, in GB, to choose models for."""
+    if config["focus"] != "mine":
+        return TIERS
+    mine = config.memory
+    sizes = [gb for gb in TIERS if gb <= mine]
+    return sizes if sizes and sizes[-1] >= mine * 0.8 else [*sizes, mine]
+
+
 def plan(config, budget, library, refresh=False, software=True):
     """Choose a balanced collection for a disk budget in bytes. Returns a list of picks.
 
@@ -1696,13 +1739,19 @@ def plan(config, budget, library, refresh=False, software=True):
         archived = {p.split("/")[1] for p in library.files if p.startswith("software/")}
         software = [{**p, "refresh": p["app"] in archived} for p in software if p["items"]]
     left[0] -= sum(p["size"] for p in software if not p.get("refresh"))
-    tiers = {}
-    for gb in TIERS:
+    sizes, tiers, coders = tier_sizes(config), {}, {}
+
+    def fitting(gb, name=None):
+        found = recommend(config, gb, refresh=refresh, limit=12, pinned=False, name=name)
+        # What needs under 40% of the memory already belongs to a smaller tier.
+        return [m for m in found if m["downloads"] >= MIN_DOWNLOADS
+                and (gb == sizes[0] or needed_memory(m, m["choice"], config) > gb * GIB * 0.4)]
+
+    for gb in sizes:
         if gb * GIB * 0.3 <= left[0]:
-            found = recommend(config, gb, refresh=refresh, limit=12, pinned=False)
-            # What needs under 40% of the memory already belongs to a smaller tier.
-            tiers[gb] = [m for m in found if m["downloads"] >= MIN_DOWNLOADS
-                         and (gb == TIERS[0] or needed_memory(m, m["choice"], config) > gb * GIB * 0.4)]
+            tiers[gb] = fitting(gb)
+            if config["focus"] == "code":
+                coders[gb] = fitting(gb, CODE)
     for repo in config["pinned"]:
         try:
             model = get_model(repo, refresh)
@@ -1713,9 +1762,9 @@ def plan(config, budget, library, refresh=False, software=True):
         model["choice"] = choose(model, config, config.memory) or closest(model)
         if model["choice"] and model["family"] not in present:        # a pin wins over having left it out
             take(model, "r_pinned")
-    first = best(tiers.get(TIERS[0], []), left[0])
+    first = best(tiers.get(sizes[0], []), left[0])
     if first and not library.models:
-        take(first, "r_tier", n=TIERS[0])
+        take(first, "r_tier", n=sizes[0])
     for kind in ("embeddings", "speech"):
         if kind not in kinds:
             model = best(recommend(config, 16, kind, refresh, limit=6), left[0] * 0.1)
@@ -1724,13 +1773,14 @@ def plan(config, budget, library, refresh=False, software=True):
     order = sorted(tiers, key=lambda gb: abs(math.log2(gb / config.memory)))
     for number in range(ROUNDS):
         for gb in order:
-            model = best(tiers[gb], min(left[0], budget * 0.5))
+            coder = best(coders.get(gb, []), min(left[0], budget * 0.5))
+            model = coder or best(tiers[gb], min(left[0], budget * 0.5))
             if model:
-                take(model, "r_tier", n=gb)
+                take(model, "r_code_n" if coder else "r_tier", n=gb)
         if number == 0:
-            if "r_code" not in roles:
-                coders = [m for gb in order for m in tiers[gb] if CODE.search(m["name"])]
-                model = best(coders, min(left[0], budget * 0.3))
+            if not coders and "r_code" not in roles:
+                named = [m for gb in order for m in tiers[gb] if CODE.search(m["name"])]
+                model = best(named, min(left[0], budget * 0.3))
                 if model:
                     take(model, "r_code")
             if config["originals"]:
@@ -1742,7 +1792,7 @@ def plan(config, budget, library, refresh=False, software=True):
                         picks.append({**original, "size": size})
     has = {"gguf", "nvidia"}
     records = [p["record"] for p in picks] + list(library.models.values())
-    if any(CODE.search(m["name"]) or m["role"][0] == "r_code" for m in records):
+    if any(CODE.search(m["name"]) or m["role"][0] in ("r_code", "r_code_n") for m in records):
         has.add("code")
     if any(m["kind"] == "original" for m in records):
         has.add("original")
@@ -2648,10 +2698,10 @@ def yes(text, default=False):
 
 def parse_size(text):
     """'500', '500 GB' or '1.5 TB' -> bytes. None if it is not valid."""
-    found = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(gb|g|tb|t)?", text.strip().lower())
+    found = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(mb|m|gb|g|tb|t)?", text.strip().lower())
     if not found:
         return None
-    size = float(found.group(1).replace(",", ".")) * (1e12 if (found.group(2) or "g")[0] == "t" else 1e9)
+    size = float(found.group(1).replace(",", ".")) * {"m": 1e6, "g": 1e9, "t": 1e12}[(found.group(2) or "g")[0]]
     return size or None
 
 
@@ -2852,11 +2902,11 @@ def menu_archive(config):
         print(green(t("deleted")))
 
 
-def ask_one(question, options, default):
+def ask_one(question, options, default, **values):
     """Numbered question. `options` is a list of (text key, value)."""
     print("\n" + bold(t(question)))
     for number, (key, _) in enumerate(options, 1):
-        print(f"  {number}  {t(key)}")
+        print(f"  {number}  {t(key, **values)}")
     while True:
         answer = prompt(t("enter_is", d=default)) or str(default)
         if answer.isdigit() and 1 <= int(answer) <= len(options):
@@ -2877,6 +2927,8 @@ def menu_create(config):
     budget = parse_size(answer) if answer else default
     if not budget:
         raise AppError(t("bad_size"))
+    config.set("focus", ask_one("ask_focus", [("focus_varied", "varied"), ("focus_mine", "mine"), ("focus_code", "code")], 1,
+                                n=config.memory))
     config.set("software", ask_one("ask_software", [("soft_all", "all"), ("soft_needed", "needed"), ("soft_none", "none")], 2))
     if config["software"] == "all":
         config.set("systems", ask_one("ask_systems", [("sys_this", "this"), ("sys_all", "all")], 1))
@@ -2929,11 +2981,12 @@ def show(value):
 
 
 def menu_settings(config):
-    keys = list(DEFAULTS)
+    keys = [key for _, group in GROUPS for key in group]
     while True:
-        print()
-        for number, key in enumerate(keys, 1):
-            print(f" {number:>2}  {t('s_' + key):<40} {show(config[key])}")
+        for title, group in GROUPS:
+            print("\n" + bold(t(title)))
+            for key in group:
+                print(f" {keys.index(key) + 1:>2}  {t('s_' + key):<44} {show(config[key])}")
         picked = parse_selection(prompt("\n" + t("ask_setting")) or "x", len(keys))
         if not picked:
             return
@@ -3058,6 +3111,7 @@ def auto_on(config):
     write_json(auto_path("auto.json"), {"folder": str(config.folder)})
     print(green(t("auto_is_on", f=config.folder)))
     print(dim(t("auto_log", f=auto_path("auto.log"))))
+    notify(config, t("note_on"))
     return True
 
 
@@ -3122,6 +3176,44 @@ def windows_task(command):
 """
 
 
+def notify(config, text):
+    """Show a system notification. It is a courtesy: if it is not possible, nothing happens."""
+    if not config["notify"]:
+        return
+    title, env = "open-weights-archive", None
+    if sys.platform == "darwin":
+        command = ["osascript", "-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+                   "-e", "end run", text, title]
+    elif os.name == "nt":
+        # The texts travel as variables, never as part of the command.
+        env = {**os.environ, "OW_TITLE": title, "OW_TEXT": text}
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WINDOWS_TOAST]
+    else:
+        command = ["notify-send", title, text]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(command, capture_output=True, timeout=30, env=env)
+
+
+WINDOWS_TOAST = """
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent('ToastText02')
+$lines = $xml.GetElementsByTagName('text')
+$lines.Item(0).InnerText = $env:OW_TITLE
+$lines.Item(1).InnerText = $env:OW_TEXT
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show($toast)
+"""
+
+
+def withdrawn(config):
+    """Names of the archived models known to be no longer available."""
+    try:
+        return {clean(m["name"]) for m in Library(config.folder).models.values() if not m.get("online", True)}
+    except (AppError, OSError):
+        return set()
+
+
 def auto_run(config):
     """What the weekly task does: finish what was left, then update. The result is kept for the menu."""
     def note(good, running=False):
@@ -3129,7 +3221,7 @@ def auto_run(config):
         if state:                   # it may have been turned off meanwhile
             write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good, "running": running})
 
-    good = False
+    good, before = False, withdrawn(config)
     note(False, running=True)
     with open(auto_path("auto.log"), "w", encoding="utf-8") as log, \
             contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
@@ -3144,6 +3236,11 @@ def auto_run(config):
             good = False
             traceback.print_exc()
     note(good)
+    gone = withdrawn(config) - before
+    if gone:
+        notify(config, t("note_gone", n=", ".join(sorted(gone))))
+    if not good:
+        notify(config, t("note_failed"))
     return good
 
 
@@ -3227,6 +3324,7 @@ def build_parser():
     p = add("create", "create an archive of a given size", True)
     p.add_argument("size", help="space to use, e.g. 500GB or 2TB")
     p.add_argument("--originals", action="store_true", help="also keep original weights")
+    p.add_argument("--focus", choices=CHOICES["focus"], help="models to choose: varied, only what this computer can run, or code")
     p.add_argument("--software", choices=CHOICES["software"], help="software to keep: everything, only what the models need, or none")
     p.add_argument("--systems", metavar="NAMES", help=f"computers to keep software for: this, all, or {', '.join(SYSTEMS)}")
     p.add_argument("--dry-run", action="store_true", help="only show the proposal")
@@ -3278,7 +3376,7 @@ def run(args, config):
             return update(config, ask, size)
         if args.originals:
             config.override["originals"] = True
-        for key in ("software", "systems"):
+        for key in ("focus", "software", "systems"):
             if getattr(args, key):
                 config.override[key] = parse_setting(key, getattr(args, key))
                 if not args.dry_run:                 # later updates follow the same choice
