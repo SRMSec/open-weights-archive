@@ -303,6 +303,32 @@ class DownloadTests(Base):
                 ow.download([self.item(size=5 * 10 ** 9)], self.config, ask=False)
         self.assertEqual(Handler.seen, [])
 
+    def test_renew_deletes_the_old_model_only_after_the_new_one_is_complete(self):
+        self.two_files()
+        new = {**self.item(), "path": "models/n/n/new.gguf"}
+        pick = {"key": "new", "record": record("new", [new["path"]]), "items": [new], "size": len(DATA)}
+        with mock.patch.object(ow, "plan", return_value=[pick]), mock.patch.object(ow, "superseded", return_value=[(pick, "m")]):
+            broken = {**pick, "items": [{**new, "sha256": "0" * 64}]}
+            with mock.patch.object(ow, "superseded", return_value=[(broken, "m")]):
+                self.assertFalse(ow.renew(self.config, 1e12, ask=False))
+            self.assertIn("m", ow.Library(self.config.folder).models)
+            self.assertTrue(ow.renew(self.config, 1e12, ask=False))
+        self.assertEqual(list(ow.Library(self.config.folder).models), ["new"])
+        self.assertFalse(self.target.exists())
+
+    def test_automatic_run_leaves_its_result(self):
+        self.two_files()
+        with mock.patch.dict(os.environ, {"OPENWEIGHTS_HOME": str(self.root / "home")}):
+            ow.write_json(ow.auto_path("auto.json"), {"folder": "x"})
+            with mock.patch.object(ow, "update", side_effect=ow.AppError("no internet")):
+                self.assertFalse(ow.auto_run(self.config))
+            self.assertIn("no internet", "".join(str(c) for c in print.call_args_list))
+            self.assertTrue(ow.auto_path("auto.log").exists())
+            self.assertFalse(ow.auto_state()["ok"])
+            with mock.patch.object(ow, "update", return_value=True):
+                self.assertTrue(ow.auto_run(self.config))
+            self.assertTrue(ow.auto_state()["ok"])
+
     def test_archive_explains_itself(self):
         name = "<script>x</script>"
         ow.download([self.item()], self.config, ask=False, models={"m@Q4": record(name, ["models/a/b/file.gguf"])})
@@ -436,17 +462,18 @@ class PlanTests(Base):
                 return [candidate(kind, "e", 1e9)]
             return [candidate(*m) for m in self.MODELS.get(gb, [])]
         app = {"path": "software/llamacpp/b1/x.zip", "size": 10 ** 8, "sha256": "y", "url": "https://x/x.zip"}
-        with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "software_pick", return_value=[app]):
+        with mock.patch.object(ow, "recommend", recommend), mock.patch.object(ow, "app_items", lambda a, system, refresh=False: [app] if a["id"] == "llamacpp" else []):
             return ow.plan(self.config, budget, ow.Library(self.config.folder))
 
     def names(self, picks):
         return [p["record"]["name"] if p["record"] else "software" for p in picks]
 
     def test_collection_fits_and_covers_every_use(self):
-        for budget in (1e9, 7e9, 30e9, 60e9, 500e9):
+        for budget in (7e9, 30e9, 60e9, 500e9):
             picks = self.plan(budget)
             self.assertLessEqual(sum(p["size"] for p in picks), budget)
             self.assertEqual(self.names(picks)[-1], "software")
+        self.assertEqual(self.plan(5e8), [])
         names = self.names(picks)
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue({"small", "embeddings", "speech", "large", "super-coder"} <= set(names), names)
@@ -455,6 +482,91 @@ class PlanTests(Base):
 
     def test_what_this_computer_can_run_goes_first(self):
         self.assertIn("large", self.names(self.plan(50e9)))
+
+    def apps(self, picks):
+        return [p["app"] for p in picks if not p["record"]]
+
+    def test_three_ways_to_keep_software(self):
+        def items(app, system, refresh=False):
+            return [ow.app_item(app, "v1", f"{system}.zip", 10 ** 8, ow.HF + "/x", "1" * 64)] if system in app["assets"] else []
+
+        def picks(mode, budget=500e9, originals=False):
+            self.config.override.update(software=mode, systems=["linux-x64"], originals=originals)
+            wanted = {"gguf", "code"} | ({"original"} if originals else set())
+            with mock.patch.object(ow, "app_items", items):
+                return self.apps(ow.software_picks(self.config, budget, wanted))
+        self.assertEqual(picks("none"), [])
+        self.assertEqual(picks("needed"), ["llamacpp", "jan", "llamafile", "pi", "opencode"])
+        self.assertTrue({"ollama", "lmstudio", "nvidia", "llamacpp-cuda"} <= set(picks("all")))
+        self.assertNotIn("vllm", picks("all"))                       # it would have nothing to run
+        self.assertIn("vllm", picks("needed", originals=True))
+        self.assertEqual(picks("all", budget=1e9)[0], "llamacpp")
+        self.assertLess(len(picks("all", budget=1e9)), 4)            # the space is mostly for models
+
+    def test_one_failing_page_does_not_stop_the_plan(self):
+        def items(app, system, refresh=False):
+            if app["id"] == "jan":
+                raise ow.AppError("changed")
+            return [ow.app_item(app, "v1", f"{system}.zip", 1, ow.HF + "/x")] if system in app["assets"] else []
+        self.config.override["systems"] = ["linux-x64"]
+        with mock.patch.object(ow, "app_items", items):
+            self.assertEqual(self.apps(ow.software_picks(self.config, 1e12, {"gguf"})), ["llamacpp", "llamafile"])
+
+    def test_package_lists(self):
+        def block(name, host="https://files.pythonhosted.org/p"):
+            return (f'[[packages]]\nname = "{name}"\nversion = "1.2"\nwheels = [{{ url = "{host}/{name}-1.2%2Bcu-any.whl", '
+                    f'upload-time = 2026-01-01T00:00:00Z, size = 7, hashes = {{ sha256 = "{"a" * 64}" }} }}]\n')
+        app = ow.APPS["vllm"]
+        found = ow.parse_lock(app, "linux-x64", 'lock-version = "1.0"\n' + block("numpy") + block("vllm"))
+        self.assertEqual([i["path"] for i in found], [f"software/vllm/1.2/linux-x64/{n}-1.2+cu-any.whl" for n in ("numpy", "vllm")])
+        self.assertEqual((found[0]["size"], found[0]["sha256"]), (7, "a" * 64))
+        for bad in (block("numpy"), block("vllm", "https://example.com"), block("vllm") + '[[packages]]\nname = "x"\n'):
+            with self.assertRaises(ow.AppError):
+                ow.parse_lock(app, "linux-x64", bad)
+
+    def test_old_software_is_pruned_but_the_previous_version_stays(self):
+        library = ow.Library(self.config.folder)
+
+        def add(version, done=True):
+            item = ow.app_item(ow.APPS["jan"], version, "jan.dmg", 3, ow.HF + "/x", "1" * 64)
+            target = library.folder / item["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"abc")
+            library.files[item["path"]] = {**item, "done": done}
+            return {"record": None, "app": "jan", "items": [item]}
+        for version in ("v0.8.8", "v0.8.10"):
+            add(version)
+        newest = add("v0.9.0", done=False)
+        ow.prune_software(library, [newest], 1e9)
+        self.assertEqual(len(library.files), 3)                      # the new one is not complete yet
+        newest = add("v0.9.0")
+        ow.prune_software(library, [newest], 1e9)
+        self.assertEqual(sorted(p.split("/")[2] for p in library.files), ["v0.8.10", "v0.9.0"])
+        self.assertFalse((library.folder / "software/jan/v0.8.8/jan.dmg").exists())
+        ow.prune_software(library, [newest], 5)                      # no room for two versions
+        self.assertEqual([p.split("/")[2] for p in library.files], ["v0.9.0"])
+
+    def test_a_full_archive_still_gets_new_software(self):
+        old = {"path": "software/llamacpp/b0/x.zip", "size": 10 ** 8, "sha256": "1" * 64, "url": ow.HF + "/x", "done": True}
+        with mock.patch.object(ow.Library, "size", return_value=int(50e9)), \
+                mock.patch.object(ow.Library, "_read", return_value={"files": {old["path"]: old}, "models": {}}):
+            picks = self.plan(50e9)
+        self.assertEqual(self.apps(picks), ["llamacpp"])
+        self.assertEqual(self.names(picks), ["software"])
+
+    def test_only_superseded_models_are_replaced(self):
+        def pick(name, created, n=8, role="r_tier"):
+            model = {**candidate(name, "org", 5), "created": created}
+            return ow.make_pick(model, model["choice"], self.config, role, n=n)
+        library = ow.Library(self.config.folder)
+        for name, change in (("old", {}), ("withdrawn", {"online": False}), ("by-hand", {"role": ["r_manual", {}]}),
+                             ("recent", {"created": "2026-11-01"}), ("other-size", {"role": ["r_tier", {"n": 16}]}), ("good", {})):
+            made = pick(name, "2026-01-01")
+            library.models[name] = {**made["record"], "online": True, **change}
+        ideal = [pick("good", "2026-01-01"), pick("new", "2026-12-01"), pick("newer", "2026-12-02")]
+        self.assertEqual([(p["record"]["name"], k) for p, k in ow.superseded(library, ideal, self.config)], [("new", "old")])
+        self.config.override["pinned"] = ["org/old"]
+        self.assertEqual(ow.superseded(library, ideal, self.config), [])
 
     def test_new_revisions_are_kept_beside_the_old_one(self):
         def pick(sha, weights):

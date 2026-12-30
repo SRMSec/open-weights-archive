@@ -18,6 +18,7 @@ import locale
 import math
 import os
 import platform
+import plistlib
 import re
 import shutil
 import socket
@@ -41,7 +42,7 @@ except ImportError:             # Windows
     fcntl = None
     import msvcrt
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 HF = "https://huggingface.co"
 GITHUB_API = "https://api.github.com"
 USER_AGENT = f"open-weights-archive/{VERSION}"
@@ -50,7 +51,9 @@ CHUNK = 1024 * 1024
 MAX_RETRIES = 6
 GIB = 1024 ** 3
 MANIFEST = "archive.json"
-SOURCES = (HF + "/", "https://github.com/")      # the only sites files are downloaded from
+SOURCES = (HF + "/", "https://github.com/", "https://files.pythonhosted.org/", "https://installers.lmstudio.ai/",
+           "https://download.nvidia.com/", "https://us.download.nvidia.com/",
+           "https://download.visualstudio.microsoft.com/")      # the only sites files are downloaded from
 SYSTEMS = ["darwin-arm64", "darwin-x64", "windows-x64", "windows-arm64", "linux-x64", "linux-arm64"]
 
 # --------------------------------------------------------------------------
@@ -68,12 +71,14 @@ DEFAULTS = {
     "max_age_months": 12,          # hide chat models older than this
     "publishers": ["unsloth", "ggml-org", "lmstudio-community"],
     "pinned": [],                  # repositories always included
+    "software": "needed",          # all, needed (for the archived models), none
     "systems": ["this"],           # systems to keep apps for: this, all, or names from SYSTEMS
-    "apps": ["llamacpp", "jan"],   # apps kept in the archive
+    "renew": False,                # when updating, replace superseded models that are still published
     "originals": False,            # also keep original weights, for conversion or fine-tuning
     "exclude": ["uncensored", "abliterated", "heretic", "medical"],
 }
-CHOICES = {"language": ["auto", "en", "es"], "quality": ["compact", "balanced", "high"]}
+CHOICES = {"language": ["auto", "en", "es"], "quality": ["compact", "balanced", "high"],
+           "software": ["all", "needed", "none"]}
 
 KINDS = {
     "chat": {"text-generation", "image-text-to-text", "any-to-any"},
@@ -82,63 +87,95 @@ KINDS = {
 }
 
 # --------------------------------------------------------------------------
-# Software. `assets` maps "system-arch" to a pattern matched against the files
-# of the latest GitHub release, so new versions need no change here.
+# Software. Only programs that work on a computer without internet once they
+# are installed. `assets` maps "system-arch" to a pattern matched against the
+# files of the latest GitHub release, so new versions need no change here.
+# `needed` says which archived models make an app part of the "needed" choice.
 # --------------------------------------------------------------------------
 
 SOFTWARE = [
-    {"id": "lmstudio", "name": "LM Studio", "url": "https://lmstudio.ai/download",
-     "en": "Desktop app: chat and local API. Easiest start",
-     "es": "App de escritorio: chat y API local. Lo más fácil para empezar"},
-    {"id": "jan", "name": "Jan", "repo": "janhq/jan",
+    {"id": "llamacpp", "name": "llama.cpp", "use": "engine", "needed": "gguf",
+     "repo": "ggml-org/llama.cpp", "tag_file": "nightly-tag.txt",
+     "en": "The engine behind most of these apps, with a web chat", "es": "El motor de casi todas estas apps, con chat web",
+     "assets": {"darwin-arm64": r"-bin-macos-arm64\.tar\.gz$",
+                "windows-x64": r"-bin-win-vulkan-x64\.zip$", "windows-arm64": r"-bin-win-vulkan-arm64\.zip$",
+                "linux-x64": r"-bin-ubuntu-vulkan-x64\.tar\.gz$",
+                "linux-arm64": r"-bin-ubuntu-vulkan-arm64\.tar\.gz$"}},
+    {"id": "jan", "name": "Jan", "use": "desktop", "needed": "gguf", "repo": "janhq/jan",
      "en": "Open-source desktop chat", "es": "Chat de escritorio de código abierto",
      "assets": {"darwin-arm64": r"_universal\.dmg$", "darwin-x64": r"_universal\.dmg$",
                 "windows-x64": r"_x64-setup\.exe$", "windows-arm64": r"_arm64-setup\.exe$",
                 "linux-x64": r"_amd64\.AppImage$"}},
-    {"id": "ollama", "name": "Ollama", "repo": "ollama/ollama",
+    {"id": "llamafile", "name": "llamafile", "use": "engine", "needed": "gguf", "repo": "mozilla-ai/llamafile",
+     "en": "One file that runs on Windows, macOS and Linux", "es": "Un solo fichero para Windows, macOS y Linux",
+     "assets": dict.fromkeys(SYSTEMS, r"^llamafile-[\d.]+$")},
+    {"id": "vcredist", "name": "Visual C++ Runtime", "use": "driver", "needed": "gguf", "find": "find_vcredist",
+     "en": "Windows component that many apps need", "es": "Componente de Windows que necesitan muchas apps",
+     "assets": {"windows-x64": "x64", "windows-arm64": "arm64"}},
+    {"id": "pi", "name": "Pi", "use": "code", "needed": "code", "repo": "earendil-works/pi",
+     "en": "Small coding agent for the terminal", "es": "Agente de código ligero para la terminal",
+     "assets": {"darwin-arm64": r"^pi-darwin-arm64\.tar\.gz$", "darwin-x64": r"^pi-darwin-x64\.tar\.gz$",
+                "windows-x64": r"^pi-windows-x64\.zip$", "windows-arm64": r"^pi-windows-arm64\.zip$",
+                "linux-x64": r"^pi-linux-x64\.tar\.gz$", "linux-arm64": r"^pi-linux-arm64\.tar\.gz$"}},
+    {"id": "opencode", "name": "OpenCode", "use": "code", "needed": "code", "repo": "anomalyco/opencode",
+     "en": "Full-featured coding agent for the terminal", "es": "Agente de código completo para la terminal",
+     "assets": {"darwin-arm64": r"^opencode-darwin-arm64\.zip$", "darwin-x64": r"^opencode-darwin-x64\.zip$",
+                "windows-x64": r"^opencode-windows-x64\.zip$", "windows-arm64": r"^opencode-windows-arm64\.zip$",
+                "linux-x64": r"^opencode-linux-x64\.tar\.gz$", "linux-arm64": r"^opencode-linux-arm64\.tar\.gz$"}},
+    {"id": "mlx", "name": "MLX LM", "use": "engine", "needed": "original", "python": "mlx-lm",
+     "en": "Apple's engine, for original weights", "es": "El motor de Apple, para pesos originales",
+     "assets": {"darwin-arm64": ""}},
+    {"id": "llamacpp-cuda", "name": "llama.cpp CUDA", "use": "engine", "needed": "nvidia",
+     "repo": "ggml-org/llama.cpp", "tag_file": "nightly-tag.txt",
+     "en": "Faster llama.cpp for NVIDIA cards", "es": "llama.cpp más rápido para tarjetas NVIDIA",
+     "assets": {"windows-x64": r"-bin-win-cuda-1[3-9][\d.]*-x64\.zip$",
+                "linux-x64": r"-bin-ubuntu-cuda-1[3-9][\d.]*-x64\.tar\.gz$",
+                "linux-arm64": r"-bin-ubuntu-cuda-1[3-9][\d.]*-arm64\.tar\.gz$"}},
+    {"id": "ollama", "name": "Ollama", "use": "engine", "repo": "ollama/ollama",
      "en": "Runs models as a background service", "es": "Ejecuta modelos como servicio en segundo plano",
      "assets": {"darwin-arm64": r"^Ollama\.dmg$", "darwin-x64": r"^Ollama\.dmg$",
                 "windows-x64": r"^OllamaSetup\.exe$", "windows-arm64": r"^ollama-windows-arm64\.zip$",
                 "linux-x64": r"^ollama-linux-amd64\.tar\.zst$",
                 "linux-arm64": r"^ollama-linux-arm64\.tar\.zst$"}},
-    {"id": "llamacpp", "name": "llama.cpp", "repo": "ggml-org/llama.cpp", "tag_file": "nightly-tag.txt",
-     "en": "The engine behind most of these apps", "es": "El motor que usan casi todas estas apps",
-     "assets": {"darwin-arm64": r"-bin-macos-arm64\.tar\.gz$",
-                "windows-x64": r"-bin-win-vulkan-x64\.zip$", "windows-arm64": r"-bin-win-vulkan-arm64\.zip$",
-                "linux-x64": r"-bin-ubuntu-vulkan-x64\.tar\.gz$",
-                "linux-arm64": r"-bin-ubuntu-vulkan-arm64\.tar\.gz$"}},
-    {"id": "koboldcpp", "name": "KoboldCpp", "repo": "LostRuins/koboldcpp",
-     "en": "Single executable, no installation", "es": "Un solo ejecutable, sin instalación",
+    {"id": "koboldcpp", "name": "KoboldCpp", "use": "engine", "repo": "LostRuins/koboldcpp",
+     "en": "Single executable aimed at stories and role play", "es": "Un solo ejecutable, pensado para historias y rol",
      "assets": {"darwin-arm64": r"^koboldcpp-mac-arm64$", "windows-x64": r"^koboldcpp\.exe$",
                 "linux-x64": r"^koboldcpp-linux-x64$"}},
-    {"id": "unsloth", "name": "Unsloth Desktop", "repo": "unslothai/unsloth",
-     "en": "Run and fine-tune models", "es": "Ejecuta y ajusta (fine-tuning) modelos",
-     "assets": {"darwin-arm64": r"-MacOS\.dmg$", "windows-x64": r"-Windows-x64\.exe$",
-                "windows-arm64": r"-Windows-ARM64\.exe$", "linux-x64": r"-Linux\.AppImage$",
-                "linux-arm64": r"-Ubuntu-ARM64\.deb$"}},
-    {"id": "anythingllm", "name": "AnythingLLM", "repo": "Mintplex-Labs/anything-llm",
+    {"id": "lmstudio", "name": "LM Studio", "use": "desktop", "find": "find_lmstudio",
+     "en": "Polished desktop chat (free, not open source)", "es": "Chat de escritorio muy cuidado (gratis, no es código abierto)",
+     "assets": {"darwin-arm64": "darwin/arm64", "windows-x64": "win32/x64", "windows-arm64": "win32/arm64",
+                "linux-x64": "linux/x64", "linux-arm64": "linux/arm64"}},
+    {"id": "anythingllm", "name": "AnythingLLM", "use": "documents", "repo": "Mintplex-Labs/anything-llm",
      "en": "Chat with your own documents", "es": "Chatea con tus propios documentos",
      "assets": {"darwin-arm64": r"-Silicon\.dmg$", "darwin-x64": r"^AnythingLLMDesktop\.dmg$",
                 "windows-x64": r"^AnythingLLMDesktop\.exe$", "windows-arm64": r"-Arm64\.exe$",
                 "linux-x64": r"^AnythingLLMDesktop\.AppImage$", "linux-arm64": r"-Arm64\.AppImage$"}},
-    {"id": "opencode", "name": "OpenCode", "repo": "anomalyco/opencode",
-     "en": "Coding agent that works with local models", "es": "Agente de código que funciona con modelos locales",
-     "assets": {"darwin-arm64": r"-desktop-mac-arm64\.dmg$", "darwin-x64": r"-desktop-mac-x64\.dmg$",
-                "windows-x64": r"-desktop-win-x64\.exe$", "windows-arm64": r"-desktop-win-arm64\.exe$",
-                "linux-x64": r"-desktop-linux-x86_64\.AppImage$",
-                "linux-arm64": r"-desktop-linux-arm64\.AppImage$"}},
-    {"id": "llamaswap", "name": "llama-swap", "repo": "mostlygeek/llama-swap",
-     "en": "Switches between models on demand", "es": "Cambia de modelo bajo demanda",
-     "assets": {"darwin-arm64": r"_darwin_arm64\.tar\.gz$", "darwin-x64": r"_darwin_amd64\.tar\.gz$",
-                "windows-x64": r"_windows_amd64\.zip$", "linux-x64": r"_linux_amd64\.tar\.gz$",
-                "linux-arm64": r"_linux_arm64\.tar\.gz$"}},
-    {"id": "openwebui", "name": "Open WebUI", "command": "pip install open-webui && open-webui serve",
-     "en": "Web chat for several users", "es": "Chat web para varios usuarios"},
-    {"id": "mlx", "name": "MLX LM", "command": "pip install mlx-lm", "only": ["darwin-arm64"],
-     "en": "Apple's engine for Apple Silicon", "es": "El motor de Apple para Apple Silicon"},
-    {"id": "vllm", "name": "vLLM", "command": "pip install vllm", "only": ["linux-x64", "linux-arm64"],
-     "en": "Server for many simultaneous requests", "es": "Servidor para muchas peticiones a la vez"},
+    {"id": "nvidia", "name": "NVIDIA driver", "use": "driver", "find": "find_nvidia",
+     "en": "Driver for NVIDIA cards", "es": "Controlador para tarjetas NVIDIA",
+     "assets": {"windows-x64": "windows", "linux-x64": "linux"}},
+    {"id": "vllm", "name": "vLLM", "use": "engine", "needed": "original", "python": "vllm",
+     "en": "Server for many users, for original weights (NVIDIA)", "es": "Servidor para muchos usuarios, con pesos originales (NVIDIA)",
+     "assets": {"linux-x64": "", "linux-arm64": ""}},
 ]
+APPS = {a["id"]: a for a in SOFTWARE}
+RENEW_DAYS = 90                 # how much newer a model must be to replace another
+SOFTWARE_SHARE = 0.25           # part of the space that software may take
+
+# Python apps are kept with an interpreter and every package they need. uv works out which ones.
+PYTHON = "3.12"
+PYTHON_SYSTEMS = {              # name in python-build-standalone, name in uv
+    "darwin-arm64": ("aarch64-apple-darwin", "aarch64-apple-darwin"),
+    "linux-x64": ("x86_64-unknown-linux-gnu", "x86_64-manylinux_2_35"),
+    "linux-arm64": ("aarch64-unknown-linux-gnu", "aarch64-manylinux_2_35"),
+}
+UV_FILES = {"darwin-arm64": "aarch64-apple-darwin", "darwin-x64": "x86_64-apple-darwin",
+            "windows-x64": "x86_64-pc-windows-msvc", "windows-arm64": "aarch64-pc-windows-msvc",
+            "linux-x64": "x86_64-unknown-linux-musl", "linux-arm64": "aarch64-unknown-linux-musl"}
+UV = {"id": "uv", "repo": "astral-sh/uv", "assets": {k: rf"^uv-{v}\.(tar\.gz|zip)$" for k, v in UV_FILES.items()}}
+INTERPRETER = {"id": "python", "name": "Python", "repo": "astral-sh/python-build-standalone",
+               "en": "Runs the Python apps of the archive", "es": "Ejecuta las apps de Python del archivo",
+               "assets": {k: rf"^cpython-{re.escape(PYTHON)}\.\d+\+\d+-{v[0]}-install_only_stripped\.tar\.gz$"
+                          for k, v in PYTHON_SYSTEMS.items()}}
 
 # --------------------------------------------------------------------------
 # Text: key -> (English, Spanish)
@@ -147,7 +184,7 @@ SOFTWARE = [
 TEXT = {
     "tagline": ("Your own offline copy of open-weight models", "Tu propia copia sin conexión de modelos de pesos abiertos"),
     "m_create": ("Create my archive", "Crear mi archivo"),
-    "m_update": ("Update my archive (new and withdrawn models)", "Actualizar mi archivo (modelos nuevos y retirados)"),
+    "m_update": ("Update my archive (models and software)", "Actualizar mi archivo (modelos y software)"),
     "m_check": ("Check my archive", "Comprobar mi archivo"),
     "m_use": ("Use a model from my archive (no internet)", "Usar un modelo de mi archivo (sin internet)"),
     "m_copy": ("Second copy: make it or restore from it", "Segunda copia: crearla o recuperar desde ella"),
@@ -158,8 +195,8 @@ TEXT = {
     "ask_folder": ("Folder or external disk (Enter = {d})", "Carpeta o disco externo (Intro = {d})"),
     "ask_budget": ("Space to use, e.g. 500 GB or 2 TB (available: {free}; Enter = {d})",
                    "Espacio que quieres dedicar, p. ej. 500 GB o 2 TB (disponible: {free}; Intro = {d})"),
-    "ask_originals": ("Also keep original weights? Only needed to convert or fine-tune, and much larger [y/N]",
-                      "¿Guardar también los pesos originales? Solo hacen falta para convertir o ajustar, y ocupan mucho más [s/N]"),
+    "ask_originals": ("Also keep original weights? For vLLM, MLX or fine-tuning; much larger [y/N]",
+                      "¿Guardar también los pesos originales? Para vLLM, MLX o ajustar; ocupan mucho más [s/N]"),
     "bad_size": ("I did not understand that size.", "No he entendido ese tamaño."),
     "planning": ("Choosing a balanced collection for {size}...", "Eligiendo una colección equilibrada para {size}..."),
     "plan_title": ("Proposed collection", "Colección propuesta"),
@@ -167,7 +204,7 @@ TEXT = {
     "h_role": ("Purpose", "Para qué"),
     "r_tier": ("{n} GB computers", "Equipos de {n} GB"), "r_code": ("Writing code", "Programar"),
     "r_embeddings": ("Search documents", "Buscar en documentos"), "r_speech": ("Speech to text", "Voz a texto"),
-    "r_original": ("Original weights", "Pesos originales"), "r_app": ("Software", "Software"),
+    "r_original": ("Original weights", "Pesos originales"),
     "r_pinned": ("Pinned by you", "Fijado por ti"), "r_manual": ("Added by hand", "Añadido a mano"),
     "plan_total": ("Total: {size} of {budget}", "Total: {size} de {budget}"),
     "ask_plan": ("Enter to continue, numbers to leave out (e.g. 3 5), q to cancel",
@@ -185,8 +222,27 @@ TEXT = {
     "differs": ("Not copied, because each copy has a different version: {f}",
                 "No se copia porque cada copia tiene una versión distinta: {f}"),
     "kept": ("The published file changed; yours was kept: {f}", "El fichero publicado ha cambiado; se conserva el tuyo: {f}"),
-    "no_software": ("The software is not included: {e} Add it later with: software llamacpp",
-                    "El software no se incluye: {e} Añádelo más tarde con: software llamacpp"),
+    "ask_software": ("Software to keep with the models", "Software que quieres guardar con los modelos"),
+    "soft_all": ("Everything, as a backup: engines, desktop apps, coding agents and drivers",
+                 "Todo, como copia de seguridad: motores, apps, agentes de código y controladores"),
+    "soft_needed": ("Only what your models need, with an alternative",
+                    "Solo lo que necesitan tus modelos, con alguna alternativa"),
+    "soft_none": ("No software", "Sin software"),
+    "ask_systems": ("For which computers", "Para qué ordenadores"),
+    "sys_this": ("Only this type of computer", "Solo los de este tipo"),
+    "sys_all": ("Windows, macOS and Linux (much larger)", "Windows, macOS y Linux (ocupa mucho más)"),
+    "enter_is": ("Enter = {d}", "Intro = {d}"),
+    "looking_soft": ("Looking up the software...", "Consultando el software..."),
+    "no_app": ("{n} is not included: {e}", "{n} no se incluye: {e}"),
+    "bad_lock": ("the download page of {n} has changed", "la página de descarga de {n} ha cambiado"),
+    "app_space": ("Left out because software may only take a quarter of the space: {n}. You can add it by hand.",
+                  "Fuera porque el software solo puede ocupar una cuarta parte del espacio: {n}. Puedes añadirlo a mano."),
+    "need_originals": ("vLLM and MLX use original weights, and this archive has none. Turn on the originals setting to add them.",
+                       "vLLM y MLX usan pesos originales, y este archivo no tiene. Activa el ajuste originals para añadirlos."),
+    "pruned": ("Old versions deleted: {n}", "Versiones antiguas borradas: {n}"),
+    "u_engine": ("Runs models", "Ejecutar modelos"), "u_desktop": ("Desktop chat", "Chat de escritorio"),
+    "u_code": ("Coding agent", "Agente de código"), "u_documents": ("Your documents", "Tus documentos"),
+    "u_driver": ("Drivers", "Controladores"), "n_files": ("{n} files", "{n} ficheros"),
     "inside": ("This copy of the script always uses the archive it is in: {f}",
                "Esta copia del script siempre usa el archivo en el que está: {f}"),
     "small_files": ("and {n} small files (licenses, model cards)", "y {n} ficheros pequeños (licencias, fichas)"),
@@ -227,7 +283,8 @@ TEXT = {
     "gated_original": ("{repo}: the original weights need permission (HF_TOKEN) and were left out.",
                        "{repo}: los pesos originales requieren permiso (HF_TOKEN) y se han dejado fuera."),
     "s_systems": ("Keep apps for (this, all or names)", "Guardar apps para (this, all o nombres)"),
-    "s_apps": ("Apps to keep", "Apps que se guardan"),
+    "s_software": ("Software to keep", "Software que se guarda"),
+    "s_renew": ("Replace superseded models when updating", "Sustituir modelos superados al actualizar"),
     "s_originals": ("Include original weights", "Incluir pesos originales"),
     "status": ("Memory for models: {mem} GB{auto}   Free disk: {free}   Folder: {folder}",
                "Memoria para modelos: {mem} GB{auto}   Disco libre: {free}   Carpeta: {folder}"),
@@ -240,6 +297,29 @@ TEXT = {
     "m_soft": ("Apps to run the models", "Aplicaciones para ejecutar los modelos"),
         "m_conf": ("Settings", "Ajustes"),
     "m_exit": ("Exit", "Salir"),
+    "m_auto": ("Automatic updates", "Actualización automática"),
+    "auto_about": ("Once a week, in the background and without administrator rights: finishes pending downloads, tells you which "
+                   "models were withdrawn, and brings new models and new versions of the software.",
+                   "Una vez por semana, en segundo plano y sin permisos de administrador: termina las descargas pendientes, avisa de "
+                   "los modelos retirados y trae modelos nuevos y versiones nuevas del software."),
+    "ask_auto": ("Turn on automatic updates? [y/N]", "¿Activar la actualización automática? [s/N]"),
+    "ask_auto_off": ("Turn off automatic updates? [y/N]", "¿Desactivar la actualización automática? [s/N]"),
+    "ask_renew": ("When the space is full", "Cuando se llene el espacio"),
+    "renew_no": ("Keep all my models and add no more", "Conservar todos mis modelos y no añadir más"),
+    "renew_yes": ("Replace superseded models with newer ones. Never those withdrawn, pinned or added by hand",
+                  "Sustituir los modelos superados por otros más nuevos. Nunca los retirados, los fijados ni los añadidos a mano"),
+    "renewing": ("{old} is superseded by {new} ({size})", "{old} queda superado por {new} ({size})"),
+    "renewed": ("{old} was replaced by {new}.", "{new} ha sustituido a {old}."),
+    "auto_is_on": ("Automatic updates are on for {f}", "Actualización automática activada para {f}"),
+    "auto_is_off": ("Automatic updates are off.", "Actualización automática desactivada."),
+    "auto_log": ("Details of the last run: {f}", "Detalles de la última vez: {f}"),
+    "auto_none": ("Automatic updates: off", "Actualización automática: desactivada"),
+    "auto_never": ("Automatic updates: on, not run yet", "Actualización automática: activada, aún no se ha ejecutado"),
+    "auto_good": ("Automatic updates: on, last run {d}", "Actualización automática: activada, última vez {d}"),
+    "auto_bad": ("The automatic update of {d} did not finish. Details: {f}",
+                 "La actualización automática del {d} no terminó bien. Detalles: {f}"),
+    "no_scheduler": ("This system has no {c}. Schedule this command yourself: openweights.py update --yes",
+                     "Este sistema no tiene {c}. Programa tú este comando: openweights.py update --yes"),
     "m_resume": ("Resume unfinished downloads ({n})", "Reanudar descargas sin terminar ({n})"),
     "choose": ("Choose an option", "Elige una opción"),
     "bad_choice": ("That option does not exist.", "Esa opción no existe."),
@@ -285,11 +365,8 @@ TEXT = {
                    "Los instaladores solo se descargan; ábrelos tú para instalarlos."),
     "no_checksum": ("(published without checksum, not verified)", "(publicado sin suma de comprobación, sin verificar)"),
     "no_build": ("no build for this system", "sin versión para este sistema"),
-    "get_at": ("get it at {url}", "descárgalo en {url}"),
-    "run_cmd": ("install with: {cmd}", "se instala con: {cmd}"),
     "empty": ("Nothing downloaded yet.", "Todavía no hay descargas."),
     "complete": ("complete", "completo"), "partial": ("unfinished", "sin terminar"), "missing": ("missing", "falta"),
-    "make_exec": ("Before opening it: {cmd}", "Antes de abrirlo: {cmd}"),
     "unknown": ("unknown", "desconocido"),
     "skipped": ("{repo} has no usable GGUF files and was skipped.", "{repo} no tiene ficheros GGUF utilizables y se ha omitido."),
     "not_here": ("{n} is not available for this system.", "{n} no está disponible para este sistema."),
@@ -468,8 +545,6 @@ def parse_setting(key, value):
             if key == "publishers" and not items:
                 raise ValueError
             if key == "systems" and (not items or set(items) - {"this", "all", *SYSTEMS}):
-                raise ValueError
-            if key == "apps" and set(items) - {a["id"] for a in SOFTWARE if "repo" in a}:
                 raise ValueError
             return items
         value = str(value).strip()
@@ -1058,7 +1133,8 @@ class Library:
 
     def delete(self, keys):
         """Delete models, or software files, from the disk. Files shared with other models stay."""
-        paths = {p for k in keys for p in (self.models.pop(k)["files"] if k in self.models else [k])}
+        paths = {p for k in keys for p in (self.models.pop(k)["files"] if k in self.models else
+                                           [f for f in self.files if f == k or f.startswith(k + "/")])}
         used = {p for m in self.models.values() for p in m["files"]}
         for path in sorted(paths - used):
             if self.files.pop(path, None):
@@ -1316,13 +1392,20 @@ def _download(items, config, ask=True, models=None, brief=False):
         items.remove(item)
     if not brief:
         print(f"\n{bold(t('summary'))}")
+        packages = {}
         for item in items:
-            if item["size"] < 1e6 and len(items) > 1:
+            if item["path"].endswith(".whl"):
+                packages.setdefault(item["path"].rsplit("/", 1)[0], []).append(item)
+        for folder, wheels in packages.items():
+            print(f"  {human(sum(i['size'] for i in wheels)):>9}  {clean(folder)}/ ({t('n_files', n=len(wheels))})")
+        listed = [i for i in items if not i["path"].endswith(".whl")]
+        for item in listed:
+            if item["size"] < 1e6 and len(listed) > 1:
                 continue
             note = f"  ({t('done_already')})" if library.is_complete(item) else ""
             note += "" if item["sha256"] or item.get("git") else "  " + t("no_checksum")
             print(f"  {human(item['size']):>9}  {clean(item['path'])}{note}")
-        small = sum(i["size"] < 1e6 for i in items) if len(items) > 1 else 0
+        small = sum(i["size"] < 1e6 for i in listed) if len(listed) > 1 else 0
         if small:
             print(dim(f"  {'':>9}  {t('small_files', n=small)}"))
     todo = [i for i in items if not library.is_complete(i)]
@@ -1526,7 +1609,7 @@ TIERS = [8, 16, 32, 64, 128, 256, 512]
 ROUNDS = 4
 
 
-def plan(config, budget, library, refresh=False):
+def plan(config, budget, library, refresh=False, software=True):
     """Choose a balanced collection for a disk budget in bytes. Returns a list of picks.
 
     Models for the memory of this computer go first, then for the others: hardware
@@ -1556,17 +1639,18 @@ def plan(config, budget, library, refresh=False):
         fits = [m for m in models if m["family"] not in families and needed_disk(m, m["choice"], config) <= limit]
         return min(fits, key=lambda m: fits.index(m) + labs.count(m["lab"]) / 2) if fits else None
 
-    def get_apps():
-        try:
-            return software_pick(config, budget, refresh)
-        except HttpError as error:
-            if not error.limited:
-                raise
-            print(yellow(t("no_software", e=error)), file=sys.stderr)
-            return []
-
-    software = [] if library.files else get_apps()
-    left[0] -= sum(i["size"] for i in software)
+    # Its space is set aside first; what the chosen models do not need is dropped at the end.
+    originals = config["originals"] or "original" in kinds
+    wanted = {"gguf", "code"} | ({"original"} if originals else set()) | ({"nvidia"} if _gpu_bytes() else set())
+    software = software_picks(config, budget, wanted, refresh) if software else []
+    if library.files:
+        for pick in software:
+            pick["items"] = [i for i in pick["items"] if not library.is_complete(i)]
+            pick["size"] = sum(i["size"] for i in pick["items"])
+        # A new version takes the place of an old one, so it does not count as new space.
+        present = {p.split("/")[1] for p in library.files if p.startswith("software/")}
+        software = [{**p, "refresh": p["app"] in present} for p in software if p["items"]]
+    left[0] -= sum(p["size"] for p in software if not p.get("refresh"))
     tiers = {}
     for gb in TIERS:
         if gb * GIB * 0.3 <= left[0]:
@@ -1611,31 +1695,27 @@ def plan(config, budget, library, refresh=False):
                     if original and size <= min(left[0], budget * 0.25):
                         left[0] -= size
                         picks.append({**original, "size": size})
-    if picks and library.files:              # new models often need a newer engine
-        software = [i for i in get_apps() if not library.is_complete(i)]
-        if sum(i["size"] for i in software) > left[0]:
-            software = [i for i in software if "/llamacpp/" in i["path"]]
-    if software:
-        picks.append({"key": None, "record": None, "items": software, "size": sum(i["size"] for i in software)})
+    has = {"gguf", "nvidia"}
+    records = [p["record"] for p in picks] + list(library.models.values())
+    if any(CODE.search(m["name"]) or m["role"][0] == "r_code" for m in records):
+        has.add("code")
+    if any(m["kind"] == "original" for m in records):
+        has.add("original")
+    if config["software"] == "needed":
+        software = [p for p in software if APPS[p["app"]]["needed"] in has]
+    elif "original" not in has:
+        software = [p for p in software if APPS[p["app"]].get("needed") != "original"]
+        if any(a.get("needed") == "original" and set(a["assets"]) & set(config.systems) for a in SOFTWARE):
+            print(yellow(t("need_originals")))
+    added = [p for p in software if not p.get("refresh")]
+    while added and sum(p["size"] for p in picks + added) > budget - library.size():
+        software.remove(added.pop())         # the least important ones are last
+    if picks or library.files:
+        picks += software
     return picks
 
 
-def software_pick(config, budget, refresh=False):
-    """llama.cpp for every system, so the archive works on other computers, and the chosen apps."""
-    items = []
-    for app in SOFTWARE:
-        if app["id"] not in config["apps"]:
-            continue
-        for system in SYSTEMS if app["id"] == "llamacpp" else config.systems:
-            item = find_release(app, refresh, system)
-            if item and (app["id"] == "llamacpp" or item["size"] < budget * 0.05):
-                items.append(item)
-    return list({i["path"]: i for i in items}.values())
-
-
 def role_name(record):
-    if not record:
-        return t("r_app")
     try:
         key, values = record["role"]
         return t(key, **values)
@@ -1649,11 +1729,13 @@ def print_plan(picks, total, budget):
     print(bold(f"  #  {t('h_role'):<21} {t('h_model'):<{width}} {t('h_disk'):>9} {t('h_mem'):>9}  {t('h_lic')}"))
     for number, p in enumerate(picks, 1):
         record = p["record"]
-        apps = ", ".join(sorted({i["path"].split("/")[1] for i in p["items"]})) if not record else ""
-        name = record["name"] if record else apps
+        if not record and picks[number - 2]["record"]:
+            print()                          # software goes in its own block
+        name = record["name"] if record else app_name(p["app"])
         memory = human(record["memory"]) if record and record["memory"] else "-"
         license_name = record["license"] if record else ""
-        row = f" {number:>2}  {role_name(record):<21} "
+        role = role_name(record) if record else t("u_" + APPS[p["app"]]["use"])
+        row = f" {number:>2}  {role:<21} "
         if len(name) > width:
             print(row + name)
             row, name = " " * len(row), ""
@@ -1676,11 +1758,11 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
     library = Library(config.folder)
     print("\n" + dim(t("planning", size=human(budget))))
     picks = plan(config, budget, library, refresh)
-    if not any(p["record"] for p in picks):
+    if not picks:
         print(t("plan_empty", size=human(max(0, budget - library.size()))))
         return not dry_run and bool(library.files)
     while True:
-        print_plan(picks, library.size() + sum(p["size"] for p in picks), budget)
+        print_plan(picks, library.size() + sum(p["size"] for p in picks if not p.get("refresh")), budget)
         if dry_run:
             return True
         if not ask:
@@ -1710,6 +1792,7 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
         config.remember_folder()
     good = save_picks(picks, config, ask=False, brief=True)
     if good:
+        prune_software(Library(config.folder), picks, budget)
         print(t("advise"))
     return good
 
@@ -1732,9 +1815,65 @@ def check_online(library):
     return sorted({m["name"] for m in models if not m["online"]})
 
 
+def superseded(library, ideal, config):
+    """Pairs (new pick, key of the archived model it replaces).
+
+    Only models of the same purpose that are clearly older, no longer recommended, and still
+    published. What was withdrawn, pinned or added by hand always stays.
+    """
+    pairs, used = [], set()
+    recommended = {p["record"]["family"] for p in ideal if p["record"]}
+    archived = {m.get("family") for m in library.models.values()}
+    for pick in ideal:
+        new = pick["record"]
+        if not new or new["kind"] == "original" or new["family"] in archived or new["role"][0] == "r_pinned":
+            continue
+        olds = [(m.get("created", ""), k) for k, m in library.models.items()
+                if k not in used and m.get("online") is True and m["role"] == new["role"] and m["kind"] == new["kind"]
+                and m.get("family") not in recommended and m["repo"] not in config["pinned"]
+                and days_between(m.get("created"), new["created"]) >= RENEW_DAYS]
+        if olds:
+            key = min(olds)[1]
+            used.add(key)
+            pairs.append((pick, key))
+    return pairs
+
+
+def days_between(first, second):
+    try:
+        return (datetime.strptime(second, "%Y-%m-%d") - datetime.strptime(first, "%Y-%m-%d")).days
+    except (TypeError, ValueError):
+        return -1
+
+
+def renew(config, budget, ask):
+    """Replace superseded models one by one. The old one is deleted once the new one is complete."""
+    library = Library(config.folder)
+    ideal = plan(config, budget, Library(app_dir("cache") / "no-archive"), software=False)
+    for pick, key in superseded(library, ideal, config):
+        library = Library(config.folder)
+        old = library.models[key]
+        released = sum(library.files[p]["size"] for p in old["files"] if p in library.files)
+        if library.size() - released + pick["size"] > budget:
+            continue
+        names = {"old": clean(old["name"]), "new": pick["record"]["name"]}
+        print("\n" + t("renewing", size=human(pick["size"]), **names))
+        if ask and not yes(t("confirm"), default=True):
+            continue
+        if not save_picks([pick], config, ask=False, brief=True):
+            return False
+        library = Library(config.folder)
+        if any(library.state(i["path"]) != "complete" for p in place([pick], library) for i in p["items"]):
+            return False
+        library.delete([key])
+        write_index(library)
+        print(green(t("renewed", **names)))
+    return True
+
+
 @locked
 def update(config, ask=True, budget=None):
-    """Report withdrawn models and add new ones. Nothing archived is replaced or deleted."""
+    """Report withdrawn models and add new ones. Models are only replaced with the renew setting."""
     library = Library(config.folder)
     if not library.files:
         raise AppError(t("no_archive", f=config.folder))
@@ -1749,7 +1888,10 @@ def update(config, ask=True, budget=None):
         budget = parse_size(answer) if answer else current
         if not budget:
             raise AppError(t("bad_size"))
-    return create(config, budget or current, ask, refresh=True, remember=False)
+    good = create(config, budget or current, ask, refresh=True, remember=False)
+    if good and config["renew"]:
+        good = renew(config, budget or current, ask)
+    return good
 
 
 def write_index(library):
@@ -1789,12 +1931,90 @@ INDEX_TEXT = {
     "choose": ("Choose a model that needs less memory than your computer has, with some to spare.",
                "Elige un modelo que necesite menos memoria de la que tiene tu equipo, con algo de margen."),
     "models": ("Models", "Modelos"), "software": ("Software", "Software"), "options": ("Options", "Opciones"),
+    "soft_text": ("You do not need all of these: llama.cpp is enough for the models with options above. Drivers go first. "
+                  "On macOS and Linux, files without an extension and .AppImage files need <code>chmod +x</code> before opening them.",
+                  "No los necesitas todos: llama.cpp basta para los modelos que tienen opciones arriba. Los controladores van "
+                  "primero. En macOS y Linux, los ficheros sin extensión y los .AppImage necesitan <code>chmod +x</code> antes de "
+                  "abrirlos."),
     "check": ("Checking the files", "Comprobar los ficheros"),
     "check_text": ("Run <code>python3 openweights.py verify</code>, or <code>shasum -a 256 -c SHA256SUMS</code> on macOS and "
                    "<code>sha256sum -c SHA256SUMS</code> on Linux.",
                    "Ejecuta <code>python3 openweights.py verify</code>, o <code>shasum -a 256 -c SHA256SUMS</code> en macOS y "
                    "<code>sha256sum -c SHA256SUMS</code> en Linux."),
 }
+
+
+LOCAL = "http://127.0.0.1:8080/v1"      # where llama-server listens
+APP_HELP = {                            # app -> (English, Spanish, code)
+    "llamacpp-cuda": ("Unpack the files into the same folder and use it like llama.cpp.",
+                      "Descomprime los ficheros en la misma carpeta y úsalo como llama.cpp.", ""),
+    "jan": ("Import the .gguf file of a model from the llama.cpp settings.",
+            "Importa el fichero .gguf de un modelo desde los ajustes de llama.cpp.", ""),
+    "llamafile": ("On Windows, add .exe to its name. Use it like llama-server:",
+                  "En Windows, añade .exe a su nombre. Se usa como llama-server:", 'llamafile --server -m "MODEL.gguf"'),
+    "ollama": ("Create a file called Modelfile with the first line, then run the other two:",
+               "Crea un fichero llamado Modelfile con la primera línea y ejecuta las otras dos:",
+               "FROM /PATH/MODEL.gguf\nollama create my-model -f Modelfile\nollama run my-model"),
+    "koboldcpp": ("Open it and choose a .gguf file.", "Ábrelo y elige un fichero .gguf.", ""),
+    "lmstudio": ("In My Models, choose the <code>models</code> folder of this archive.",
+                 "En My Models, elige la carpeta <code>models</code> de este archivo.", ""),
+    "anythingllm": (f"Start llama-server and choose the Generic OpenAI provider with the address {LOCAL}.",
+                    f"Arranca llama-server y elige el proveedor Generic OpenAI con la dirección {LOCAL}.", ""),
+    "pi": ("Start llama-server and save this as <code>~/.pi/agent/models.json</code>:",
+           "Arranca llama-server y guarda esto como <code>~/.pi/agent/models.json</code>:",
+           json.dumps({"providers": {"local": {"baseUrl": LOCAL, "api": "openai-completions", "apiKey": "none",
+                                               "models": [{"id": "local"}]}}}, indent=2)),
+    "opencode": ("Start llama-server and save this as <code>~/.config/opencode/opencode.json</code>:",
+                 "Arranca llama-server y guarda esto como <code>~/.config/opencode/opencode.json</code>:",
+                 json.dumps({"provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "local",
+                                                    "options": {"baseURL": LOCAL, "apiKey": "none"},
+                                                    "models": {"local": {"name": "local"}}}}, "model": "local/local"}, indent=2)),
+    "vcredist": ("Install it if Windows says that VCRUNTIME140.dll is missing.",
+                 "Instálalo si Windows dice que falta VCRUNTIME140.dll.", ""),
+    "nvidia": ("On Linux, prefer the driver of your distribution if you can still install it.",
+               "En Linux, mejor el controlador de tu distribución si todavía puedes instalarlo.", ""),
+}
+PYTHON_RUN = {"mlx": 'HF_HUB_OFFLINE=1 ~/ow-mlx/python/bin/python3 -m mlx_lm chat --model "models/ORG/MODEL"',
+              "vllm": 'HF_HUB_OFFLINE=1 ~/ow-vllm/python/bin/python3 -m vllm.entrypoints.cli.main serve "models/ORG/MODEL"'}
+
+
+def python_help(app_id, library, paths):
+    """Commands that install a Python app without internet, for each system that is archived."""
+    lines = []
+    for folder in sorted({p.rsplit("/", 1)[0] for p in paths}):
+        platform_name = PYTHON_SYSTEMS.get(folder.rsplit("/", 1)[-1], ("?",))[0]
+        interpreters = [p for p in library.files if p.startswith("software/python/") and platform_name in p]
+        if interpreters:
+            home = f"~/ow-{app_id}"
+            lines += [f"# {folder.rsplit('/', 1)[-1]}", f'mkdir -p {home} && tar -xzf "{max(interpreters)}" -C {home}',
+                      f'{home}/python/bin/python3 -m pip install --no-index --find-links "{folder}" {APPS[app_id]["python"]}']
+    return "\n".join(lines + [PYTHON_RUN[app_id]]) if lines else ""
+
+
+def software_html(library, link):
+    groups = {}
+    for path in sorted(library.files):
+        if path.startswith("software/"):
+            groups.setdefault(software_group(path), []).append(path)
+    order = [*APPS, "python"]
+    rows = []
+    for group, paths in sorted(groups.items(), key=lambda g: order.index(g[0].split("/")[1]) if g[0].split("/")[1] in order else 99):
+        if any(library.state(p) != "complete" for p in paths):
+            continue
+        app_id, version = group.split("/")[1:3]
+        app = INTERPRETER if app_id == "python" else APPS.get(app_id, {})
+        text, code = "", ""
+        if app.get("python"):
+            code = python_help(app_id, library, paths)
+            files = [f"{link(group, group)} ({t('n_files', n=len(paths))})"]
+        else:
+            english, spanish, code = APP_HELP.get(app_id, ("", "", ""))
+            text = spanish if LANG == "es" else english
+            files = [f"{link(p, p.rsplit('/', 1)[-1])} ({human(library.files[p]['size'])})" for p in paths]
+        rows.append(f"<tr><td><strong>{html.escape(clean(app_name(app_id)))}</strong> {html.escape(clean(version))}<br>"
+                    f"{html.escape(app.get(LANG, ''))}</td><td>{'<br>'.join(files)}</td>"
+                    f"<td>{text}{f'<pre>{html.escape(code)}</pre>' if code else ''}</td></tr>")
+    return "\n".join(rows)
 
 
 def index_html(library):
@@ -1820,8 +2040,6 @@ def index_html(library):
             f"<td>{human(m['memory']) if m.get('memory') else '-'}</td>"
             f"<td>{html.escape(clean(m.get('license', '')))}<br>{' '.join(link(p, p.rsplit('/', 1)[-1]) for p in docs)}</td>"
             f"<td>{f'<code>{html.escape(clean(options))}</code>' if options else '-'}</td></tr>")
-    apps = [f"<li>{link(p, p[9:])} ({human(e['size'])})</li>" for p, e in sorted(library.files.items())
-            if p.startswith("software/") and library.state(p) == "complete"]
     return f"""<!DOCTYPE html>
 <html lang="{LANG}">
 <meta charset="utf-8">
@@ -1834,6 +2052,7 @@ body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 2rem aut
 table {{ border-collapse: collapse; width: 100% }}
 th, td {{ text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid #8886 }}
 code {{ font-size: .85em; overflow-wrap: anywhere }}
+pre {{ font-size: .8em; white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0 0 }}
 </style>
 <h1>{tr('title')}</h1>
 <p>{tr('intro')}</p>
@@ -1848,7 +2067,10 @@ code {{ font-size: .85em; overflow-wrap: anywhere }}
 {chr(10).join(rows)}
 </table></div>
 <h2>{tr('software')}</h2>
-<ul>{''.join(apps)}</ul>
+<p>{tr('soft_text')}</p>
+<div class="wide"><table>
+{software_html(library, link)}
+</table></div>
 <h2>{tr('check')}</h2>
 <p>{tr('check_text')}</p>
 </html>
@@ -2008,11 +2230,11 @@ def test_model(config, name=None):
 # Software
 # --------------------------------------------------------------------------
 
-def find_release(app, refresh=False, system=None):
-    """File of the latest release for a system, or None. Its folder is named after the version."""
+def release_items(app, refresh=False, system=None):
+    """Files of the latest release for a system. Their folder is named after the version."""
     pattern = app["assets"].get(system or system_key())
     if not pattern:
-        return None
+        return []
     base = f"{GITHUB_API}/repos/{app['repo']}/releases"
     release = fetch_json(f"{base}/latest", refresh=refresh)
     if app.get("tag_file"):       # the release only points to the tag that has the files
@@ -2020,42 +2242,210 @@ def find_release(app, refresh=False, system=None):
         if pointer:
             tag = fetch(pointer["browser_download_url"], refresh=refresh).strip()
             release = fetch_json(f"{base}/tags/{urllib.parse.quote(tag, safe='')}", refresh=refresh)
-    version = re.sub(r"[^\w.-]", "_", str(release.get("tag_name"))).strip(".") or "latest"
+    items = []
     for asset in release.get("assets", []):
         if re.search(pattern, asset["name"]):
             digest = asset.get("digest") or ""
-            return {"path": f"software/{app['id']}/{version}/{asset['name']}", "size": asset["size"],
-                    "sha256": digest[7:] if digest.startswith("sha256:") else None,
-                    "url": asset["browser_download_url"]}
-    return None
+            items.append(app_item(app, release.get("tag_name"), asset["name"], asset["size"], asset["browser_download_url"],
+                                  digest[7:] if digest.startswith("sha256:") else None))
+    return items
 
 
-def available_software():
-    return [a for a in SOFTWARE if system_key() in a.get("only", [system_key()])]
+def app_item(app, version, name, size, url, sha256=None):
+    version = re.sub(r"[^\w.-]", "_", str(version or "")).strip(".") or "latest"
+    return {"path": f"software/{app['id']}/{version}/{name}", "size": size, "sha256": sha256, "url": url}
+
+
+def look_up(url):
+    """Final address and size of a file, without downloading it."""
+    try:
+        with open_url(url) as response:
+            return response.geturl(), int(response.headers["Content-Length"])
+    except (OSError, ValueError, TypeError, http.client.HTTPException) as error:
+        raise explain(error, url) from None
+
+
+def find_lmstudio(app, system, refresh):
+    url, size = look_up("https://lmstudio.ai/download/latest/" + app["assets"][system])
+    return [app_item(app, url.split("/")[-2], url.split("/")[-1], size, url)]
+
+
+def find_vcredist(app, system, refresh):
+    url, size = look_up(f"https://aka.ms/vs/17/release/vc_redist.{app['assets'][system]}.exe")
+    sha256 = url.split("/")[-2].lower()              # Microsoft puts the checksum in the address
+    return [app_item(app, sha256[:8], url.split("/")[-1], size, url, sha256 if re.fullmatch("[0-9a-f]{64}", sha256) else None)]
+
+
+def find_nvidia(app, system, refresh):
+    if system.startswith("linux"):
+        base = "https://download.nvidia.com/XFree86/Linux-x86_64/"
+        version, name = fetch(base + "latest.txt", refresh=refresh).split()[:2]
+        url, size = look_up(base + name)
+        return [app_item(app, version, name.split("/")[-1], size, url, fetch(base + name + ".sha256sum", refresh=refresh).split()[0])]
+    # The search form of nvidia.com: any recent GeForce card, Windows 11. The driver is the same for all of them.
+    found = fetch_json("https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php"
+                       "?func=DriverManualLookup&psfid=131&pfid=1066&osID=135&languageCode=1033&isWHQL=1&dch=1"
+                       "&sort1=0&numberOfResults=1", refresh=refresh)["IDS"][0]["downloadInfo"]
+    url, size = look_up(found["DownloadURL"])
+    return [app_item(app, found["Version"], url.split("/")[-1], size, url)]
+
+
+class Silent:
+    """Stands in for Progress in small downloads."""
+    total = have = 0
+
+    def advance(self, size):
+        pass
+
+
+def get_uv(refresh=False):
+    """uv, checked and kept in the cache. It is only used to work out lists of packages."""
+    items = release_items(UV, refresh)
+    if not items:
+        raise AppError(t("no_build"))
+    folder = app_dir("cache") / items[0]["path"]
+    archive, unpacked = folder / "download", folder / "files"
+    names = ("uv", "uv.exe")
+    if not archive.exists() or not hash_file(archive, Digest(items[0])).matches():
+        shutil.rmtree(unpacked, ignore_errors=True)
+        download_file(items[0], archive, Silent())
+    if not unpacked.exists():
+        named = folder / items[0]["path"].rsplit("/", 1)[-1]        # unpack() goes by the extension
+        shutil.copyfile(archive, named)
+        unpack(named, unpacked)
+        named.unlink()
+    return next(p for p in unpacked.rglob("*") if p.name in names)
+
+
+def python_items(app, system, refresh=False):
+    """The interpreter and all the packages of a Python app, for any system."""
+    if system not in PYTHON_SYSTEMS:
+        return []
+    interpreter = release_items(INTERPRETER, refresh, system)
+    saved = app_dir("cache") / f"packages-{app['id']}-{system}.json"
+    lock = read_json(saved, {}).get("lock")
+    if not lock or refresh or time.time() - saved.stat().st_mtime > CACHE_HOURS * 3600:
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("UV_", "PIP_"))}
+        env.update(UV_CACHE_DIR=str(app_dir("cache") / "uv"), MACOSX_DEPLOYMENT_TARGET="14.0")
+        try:
+            result = subprocess.run(
+                [str(get_uv()), "pip", "compile", "-", "--no-config", "--quiet", "--format", "pylock.toml", "--only-binary", ":all:",
+                 "--python-version", PYTHON, "--python-platform", PYTHON_SYSTEMS[system][1]],
+                input=app["python"], capture_output=True, text=True, encoding="utf-8", timeout=300, env=env, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            detail = (getattr(error, "stderr", "") or str(error)).strip().splitlines()
+            raise AppError(clean(detail[-1] if detail else error)) from None
+        lock = result.stdout
+        write_json(saved, {"lock": lock})
+    return interpreter + parse_lock(app, system, lock)
+
+
+def parse_lock(app, system, lock):
+    """Files listed in a pylock.toml. Python 3.9 cannot read TOML, and uv always writes it the same way."""
+    items, version = [], None
+    for block in lock.split("[[packages]]")[1:]:
+        name = re.search(r'^name = "([^"]+)"', block, re.M)
+        wheel = re.search(r'url = "([^"]+\.whl)"[^\n]*?size = (\d+)[^\n]*?sha256 = "([0-9a-f]{64})"', block)
+        if not name or not wheel or not wheel[1].startswith(SOURCES):
+            raise AppError(t("bad_lock", n=app["name"]))
+        if name[1] == app["python"]:
+            version = re.search(r'^version = "([^"]+)"', block, re.M)[1]
+        items.append((urllib.parse.unquote(wheel[1].rsplit("/", 1)[-1]), int(wheel[2]), wheel[1], wheel[3]))
+    if not version:
+        raise AppError(t("bad_lock", n=app["name"]))
+    return [app_item(app, version, f"{system}/{name}", size, url, sha256) for name, size, url, sha256 in items]
+
+
+def app_items(app, system, refresh=False):
+    """Everything to download so that an app works on a system without internet."""
+    if system not in app["assets"]:
+        return []
+    if app.get("python"):
+        return python_items(app, system, refresh)
+    if app.get("find"):
+        try:
+            return globals()[app["find"]](app, system, refresh)
+        except (KeyError, IndexError, TypeError, ValueError):       # their page changed
+            raise AppError(t("bad_lock", n=app["name"])) from None
+    return release_items(app, refresh, system)
+
+
+def software_picks(config, budget, needs, refresh=False):
+    """One pick for each app of the chosen mode, up to a share of the space."""
+    if config["software"] == "none":
+        return []
+    picks, left, skipped = [], budget * SOFTWARE_SHARE, []
+    for app in SOFTWARE:
+        if app.get("needed") not in needs and (config["software"] == "needed" or app.get("needed") == "original"):
+            continue
+        items = {}
+        try:
+            # llama.cpp is small: with all its versions, the archive also works on other computers.
+            for system in SYSTEMS if app["id"] == "llamacpp" else config.systems:
+                items.update((i["path"], i) for i in app_items(app, system, refresh))
+        except AppError as error:
+            print(yellow(t("no_app", n=app["name"], e=error)), file=sys.stderr)
+            continue
+        size = sum(i["size"] for i in items.values())
+        if app["id"] != "llamacpp" and size > left:
+            skipped.append(f"{app['name']} ({human(size)})")
+        elif items:
+            left -= size
+            picks.append({"key": None, "record": None, "app": app["id"], "items": list(items.values()), "size": size})
+    if skipped:
+        print(yellow(t("app_space", n=", ".join(skipped))))
+    return picks
+
+
+def software_group(path):
+    """'software/jan/v1/file' -> 'software/jan/v1': the unit in which apps are listed and deleted."""
+    return "/".join(path.split("/")[:3])
+
+
+def app_name(app_id):
+    return "Python" if app_id == "python" else APPS[app_id]["name"] if app_id in APPS else app_id
+
+
+def prune_software(library, picks, budget):
+    """Keep the newest version of each app and, if it fits, the one before it. Older ones are deleted."""
+    def order(group):
+        return [int(n) for n in re.findall(r"\d+", group.split("/")[2])]
+    old = []
+    for app_id in {i["path"].split("/")[1] for p in picks if not p["record"] for i in p["items"]}:
+        newest = {software_group(i["path"]) for p in picks for i in p["items"] if i["path"].startswith(f"software/{app_id}/")}
+        if any(library.state(i["path"]) != "complete" for p in picks for i in p["items"] if software_group(i["path"]) in newest):
+            continue
+        rest = {software_group(p) for p in library.files if p.startswith(f"software/{app_id}/")} - newest
+        old += sorted(rest, key=order)[:None if library.size() > budget else -1]
+    if old:
+        library.delete(old)
+        write_index(library)
+        print(t("pruned", n=", ".join(f"{app_name(g.split('/')[1])} {g.split('/')[2]}" for g in old)))
+
+
+def available_software(config):
+    return [a for a in SOFTWARE if any(system in a["assets"] for system in config.systems)]
 
 
 def get_software(apps, config, ask=True, refresh=False):
     """Download apps for the configured systems."""
-    items = []
-    print()
+    print("\n" + dim(t("looking_soft")))
+    items, good = [], True
     for app in apps:
-        if "url" in app:
-            print(f"{app['name']}: {t('get_at', url=app['url'])}")
-        elif "command" in app:
-            print(f"{app['name']}: {t('run_cmd', cmd=app['command'])}")
-        else:
-            found = [i for i in (find_release(app, refresh, system) for system in config.systems) if i]
-            items += found
-            if not found:
-                print(f"{app['name']}: {t('no_build')} (https://github.com/{app['repo']}/releases)")
+        try:
+            found = [i for system in config.systems for i in app_items(app, system, refresh)]
+        except AppError as error:
+            print(yellow(t("no_app", n=app["name"], e=error)))
+            good = False
+            continue
+        items += found
+        if not found:
+            print(f"{app['name']}: {t('no_build')}")
     if not items:
-        return True
-    good = download(items, config, ask)
+        return good
+    good = download(items, config, ask) and good
     if good:
         print(t("installers"))
-        for item in items:
-            if os.name != "nt" and re.search(r"\.AppImage$|/koboldcpp-[^/]+$", item["path"]):
-                print(t("make_exec", cmd=f'chmod +x "{safe_path(config.folder, item["path"])}"'))
     return good
 
 
@@ -2249,10 +2639,10 @@ def menu_search(config):
 
 
 def menu_software(config):
-    apps = available_software()
+    apps = available_software(config)
     print()
     for number, app in enumerate(apps, 1):
-        print(f" {number:>2}  {app['name']:<16} {app[LANG]}")
+        print(f" {number:>2}  {app['name']:<18} {app[LANG]}")
     answer = prompt("\n" + t("pick_simple"))
     if answer:
         numbers = parse_selection(answer, len(apps))
@@ -2273,7 +2663,12 @@ def print_archive(library):
     rows = [(k, m["name"], version_name(m), m["files"],
              "" if m.get("online", True) else t("gone")) for k, m in library.models.items()]
     used = {p for m in library.models.values() for p in m["files"]}
-    rows += [(p, p, "", [p], "") for p in library.files if p not in used]
+    groups = {}
+    for path in library.files:
+        if path not in used:
+            groups.setdefault(software_group(path) if path.startswith("software/") else path, []).append(path)
+    rows += [(g, app_name(g.split("/")[1]) if g.startswith("software/") else g, g.split("/")[2] if g.startswith("software/") else "",
+              paths, "") for g, paths in groups.items()]
     print()
     for number, (_, name, version, files, note) in enumerate(rows, 1):
         states = {library.state(p) for p in files}
@@ -2303,6 +2698,18 @@ def menu_archive(config):
         print(green(t("deleted")))
 
 
+def ask_one(question, options, default):
+    """Numbered question. `options` is a list of (text key, value)."""
+    print("\n" + bold(t(question)))
+    for number, (key, _) in enumerate(options, 1):
+        print(f"  {number}  {t(key)}")
+    while True:
+        answer = prompt(t("enter_is", d=default)) or str(default)
+        if answer.isdigit() and 1 <= int(answer) <= len(options):
+            return options[int(answer) - 1][1]
+        print(yellow(t("bad_pick")))
+
+
 def menu_create(config):
     folder = prompt("\n" + t("ask_folder", d=config.folder))
     if folder:
@@ -2316,6 +2723,9 @@ def menu_create(config):
     budget = parse_size(answer) if answer else default
     if not budget:
         raise AppError(t("bad_size"))
+    config.set("software", ask_one("ask_software", [("soft_all", "all"), ("soft_needed", "needed"), ("soft_none", "none")], 2))
+    if config["software"] == "all":
+        config.set("systems", ask_one("ask_systems", [("sys_this", "this"), ("sys_all", "all")], 1))
     config.override["originals"] = yes(t("ask_originals"))
     create(config, budget)
 
@@ -2428,6 +2838,168 @@ def choose_option(config, get_options, leave, header=None, once=False):
             return
 
 
+# --------------------------------------------------------------------------
+# Automatic updates: a weekly task of the system (launchd, systemd or Task
+# Scheduler), without administrator rights
+# --------------------------------------------------------------------------
+
+TASK = "open-weights-archive"
+AGENT = "io.github.open-weights-archive"
+
+
+def auto_path(name):
+    return app_dir("config") / name
+
+
+def auto_state():
+    """{'folder', 'last', 'ok'} if automatic updates are on, otherwise {}."""
+    return read_json(auto_path("auto.json"), {})
+
+
+def system_run(*command):
+    try:
+        subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=60, check=True)
+    except FileNotFoundError:
+        raise AppError(t("no_scheduler", c=command[0])) from None
+    except subprocess.SubprocessError as error:
+        raise AppError(f"{command[0]}: {clean((getattr(error, 'stderr', '') or str(error)).strip())}") from None
+
+
+def auto_on(config):
+    """Install the weekly task. It uses its own copy of this script, so the download can be moved or deleted."""
+    if not Library(config.folder).files:
+        raise AppError(t("no_archive", f=config.folder))
+    script = auto_path("openweights.py")
+    script.parent.mkdir(parents=True, exist_ok=True)
+    if script.resolve() != Path(__file__).resolve():
+        shutil.copyfile(__file__, script)
+    command = [sys.executable, str(script), "auto", "run", "--folder", str(config.folder)]
+    home = os.environ.get("OPENWEIGHTS_HOME")
+    if sys.platform == "darwin":
+        auto_off(quiet=True)
+        plist = launchd_file()
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        plist.write_bytes(plistlib.dumps({
+            "Label": AGENT, "ProgramArguments": command, "ProcessType": "Background", "LowPriorityIO": True,
+            "StartCalendarInterval": {"Weekday": 1, "Hour": 12, "Minute": 17},      # if asleep, it runs on waking
+            **({"EnvironmentVariables": {"OPENWEIGHTS_HOME": home}} if home else {})}))
+        system_run("launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist))
+    elif os.name == "nt":
+        pythonw = Path(sys.executable).with_name("pythonw.exe")        # without a console window
+        command[0] = str(pythonw) if pythonw.exists() else command[0]
+        xml = auto_path("task.xml")
+        xml.write_text(windows_task(command), encoding="utf-16")
+        system_run("schtasks", "/create", "/tn", TASK, "/xml", str(xml), "/f")
+    else:
+        def quoted(text):
+            return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+        service, timer = systemd_files()
+        service.parent.mkdir(parents=True, exist_ok=True)
+        service.write_text("[Unit]\nDescription=Update the open-weights archive\n\n[Service]\nType=oneshot\nNice=10\n"
+                           + (f"Environment={quoted('OPENWEIGHTS_HOME=' + home)}\n" if home else "")
+                           + "ExecStart=" + " ".join(map(quoted, command)) + "\n", encoding="utf-8")
+        timer.write_text("[Unit]\nDescription=Weekly update of the open-weights archive\n\n[Timer]\nOnCalendar=Mon 12:17\n"
+                         "RandomizedDelaySec=1h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n", encoding="utf-8")
+        system_run("systemctl", "--user", "daemon-reload")
+        system_run("systemctl", "--user", "enable", "--now", timer.name)
+    write_json(auto_path("auto.json"), {"folder": str(config.folder)})
+    print(green(t("auto_is_on", f=config.folder)))
+    print(dim(t("auto_log", f=auto_path("auto.log"))))
+    return True
+
+
+def auto_off(quiet=False):
+    """Remove the task. The archive is not touched."""
+    if sys.platform == "darwin":
+        if launchd_file().exists():
+            with contextlib.suppress(AppError):          # it may not be loaded
+                system_run("launchctl", "bootout", f"gui/{os.getuid()}/{AGENT}")
+            launchd_file().unlink()
+    elif os.name == "nt":
+        if auto_state():
+            system_run("schtasks", "/delete", "/tn", TASK, "/f")
+    else:
+        service, timer = systemd_files()
+        if timer.exists():
+            system_run("systemctl", "--user", "disable", "--now", timer.name)
+            timer.unlink()
+            service.unlink(missing_ok=True)
+            system_run("systemctl", "--user", "daemon-reload")
+    auto_path("auto.json").unlink(missing_ok=True)
+    if not quiet:
+        print(t("auto_is_off"))
+    return True
+
+
+def launchd_file():
+    return Path.home() / "Library" / "LaunchAgents" / f"{AGENT}.plist"
+
+
+def systemd_files():
+    folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
+    return folder / f"{TASK}.service", folder / f"{TASK}.timer"
+
+
+def windows_task(command):
+    esc = html.escape
+    user = esc(f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\"))
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><CalendarTrigger><StartBoundary>2026-01-05T12:17:00</StartBoundary>
+    <ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek><Monday /></DaysOfWeek></ScheduleByWeek>
+  </CalendarTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType>
+    <RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>
+  <Actions Context="Author"><Exec><Command>{esc(command[0])}</Command>
+    <Arguments>{esc(subprocess.list2cmdline(command[1:]))}</Arguments></Exec></Actions>
+</Task>
+"""
+
+
+def auto_run(config):
+    """What the weekly task does: finish what was left, then update. The result is kept for the menu."""
+    good = False
+    with open(auto_path("auto.log"), "w", encoding="utf-8") as log, \
+            contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        print(datetime.now().strftime("%Y-%m-%d %H:%M"))
+        try:
+            good = resume(config, ask=False)
+            good = update(config, ask=False) and good
+        except (AppError, OSError) as error:
+            good = False
+            print(error)
+    state = auto_state()
+    if state:                       # it may have been turned off meanwhile
+        write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good})
+    return good
+
+
+def auto_text():
+    """One line about automatic updates."""
+    state = auto_state()
+    if not state:
+        return dim(t("auto_none"))
+    if "ok" not in state:
+        return dim(t("auto_never"))
+    return dim(t("auto_good", d=state.get("last"))) if state["ok"] else yellow(
+        t("auto_bad", d=state.get("last"), f=auto_path("auto.log")))
+
+
+def menu_auto(config):
+    print("\n" + t("auto_about"))
+    print(auto_text())
+    if auto_state():
+        if yes(t("ask_auto_off")):
+            auto_off()
+    elif yes(t("ask_auto")):
+        config.set("renew", ask_one("ask_renew", [("renew_no", False), ("renew_yes", True)], 1))
+        auto_on(config)
+
+
 def menu(config):
     print("\n" + bold("open-weights-archive") + dim(f" {VERSION}") + "\n" + t("tagline"))
 
@@ -2441,13 +3013,14 @@ def menu(config):
             return
         if library.models:
             print(dim(t("holds", models=len(library.models), size=human(library.size()))))
+            print(auto_text())
 
     def options():
         try:
             library = Library(config.folder)
         except AppError:
             return [("m_conf", menu_settings)]
-        result = [("m_update", update), ("m_check", menu_check), ("m_use", menu_use), ("m_copy", menu_copy),
+        result = [("m_update", update), ("m_auto", menu_auto), ("m_check", menu_check), ("m_use", menu_use), ("m_copy", menu_copy),
                   ("m_list", menu_archive)] if library.files else [("m_create", menu_create), ("m_copy", menu_copy)]
         result += [("m_add", menu_add), ("m_conf", menu_settings)]
         return ([("m_resume", resume)] if library.pending() else []) + result
@@ -2483,9 +3056,14 @@ def build_parser():
     p = add("create", "create an archive of a given size", True)
     p.add_argument("size", help="space to use, e.g. 500GB or 2TB")
     p.add_argument("--originals", action="store_true", help="also keep original weights")
+    p.add_argument("--software", choices=CHOICES["software"], help="software to keep: everything, only what the models need, or none")
+    p.add_argument("--systems", metavar="NAMES", help=f"computers to keep software for: this, all, or {', '.join(SYSTEMS)}")
     p.add_argument("--dry-run", action="store_true", help="only show the proposal")
     p = add("update", "report withdrawn models and add new ones", True)
     p.add_argument("--size", help="new total size of the archive")
+    p = add("auto", "weekly automatic updates: on, off, or run now")
+    p.add_argument("action", nargs="?", choices=["on", "off", "run", "status"], default="status")
+    p.add_argument("--renew", action="store_true", help="when the space is full, replace superseded models")
     add("status", "show what is in the archive")
     add("verify", "check every file against its checksum")
     p = add("test", "check that a model from the archive runs")
@@ -2529,7 +3107,21 @@ def run(args, config):
             return update(config, ask, size)
         if args.originals:
             config.override["originals"] = True
+        for key in ("software", "systems"):
+            if getattr(args, key):
+                config.override[key] = parse_setting(key, getattr(args, key))
+                if not args.dry_run:                 # later updates follow the same choice
+                    config.set(key, getattr(args, key))
         return create(config, size, ask, args.dry_run, refresh)
+    elif args.command == "auto":
+        if args.action == "on":
+            if args.renew:
+                config.set("renew", "yes")
+            return auto_on(config)
+        if args.action in ("off", "run"):
+            return auto_off() if args.action == "off" else auto_run(config)
+        print(auto_text())
+        return auto_state().get("ok", True)
     elif args.command == "status":
         library = Library(config.folder)
         if not library.files:
@@ -2591,10 +3183,10 @@ def run(args, config):
             picks.append(make_pick(model, variant, config, kind=kind))
         return save_picks(picks, config, ask)
     elif args.command == "software":
-        apps = available_software()
+        apps = available_software(config)
         if not args.name:
             for app in apps:
-                print(f"{app['id']:<12} {app['name']:<16} {app[LANG]}")
+                print(f"{app['id']:<14} {app['name']:<18} {app[LANG]}")
             return True
         by_id = {a["id"]: a for a in apps}
         for name in args.name:
