@@ -201,6 +201,9 @@ TEXT = {
     "bad_size": ("I did not understand that size.", "No he entendido ese tamaño."),
     "planning": ("Choosing a balanced collection for {size}...", "Eligiendo una colección equilibrada para {size}..."),
     "plan_title": ("Proposed collection", "Colección propuesta"),
+    "nothing_left": ("Nothing to download.", "No hay nada que descargar."),
+    "not_proposed": ("Not proposed because you left it out: {n}. Add it by hand to undo it.",
+                     "No se propone porque lo dejaste fuera: {n}. Añádelo a mano para deshacerlo."),
     "plan_empty": ("Nothing new fits in the space left ({size}).", "No hay nada nuevo que quepa en el espacio que queda ({size})."),
     "h_role": ("Purpose", "Para qué"),
     "r_tier": ("{n} GB computers", "Equipos de {n} GB"), "r_code": ("Writing code", "Programar"),
@@ -320,6 +323,8 @@ TEXT = {
     "auto_none": ("Automatic updates: off", "Actualización automática: desactivada"),
     "auto_never": ("Automatic updates: on, not run yet", "Actualización automática: activada, aún no se ha ejecutado"),
     "auto_good": ("Automatic updates: on, last run {d}", "Actualización automática: activada, última vez {d}"),
+    "auto_running": ("Automatic updates: started on {d}, still working or interrupted",
+                     "Actualización automática: empezó el {d}, sigue en marcha o se interrumpió"),
     "auto_bad": ("The automatic update of {d} did not finish. Details: {f}",
                  "La actualización automática del {d} no terminó bien. Detalles: {f}"),
     "no_scheduler": ("This system has no {c}. Schedule this command yourself: openweights.py update --yes",
@@ -571,11 +576,21 @@ class Config:
         self.saved = {}
         for key, value in read_json(self.path, {}).items():
             if key in DEFAULTS:
+                if key == "pinned" and isinstance(value, list):
+                    value = [v for v in value if self._is_repo(v)]      # one bad pin must not unprotect the others
                 try:
                     self.saved[key] = parse_setting(key, value)
                 except AppError:
                     pass
         self.override = {}
+
+    @staticmethod
+    def _is_repo(value):
+        try:
+            return bool(check_repo(str(value)))
+        except AppError:
+            print(yellow(t("bad_repo", repo=clean(str(value)))), file=sys.stderr)
+            return False
 
     def __getitem__(self, key):
         return self.override.get(key, self.saved.get(key, DEFAULTS[key]))
@@ -1055,6 +1070,10 @@ class Library:
             print(yellow(t("old_record")), file=sys.stderr)
         data = data or {"files": {}, "models": {}}
         self.files = {p: e for p, e in data["files"].items() if self._valid(p, e)}
+        for entry in self.files.values():
+            systems = entry.get("systems")
+            if systems is not None and not (isinstance(systems, list) and set(map(str, systems)) <= set(SYSTEMS)):
+                del entry["systems"]        # without it, the file is never pruned
         self.models = {k: m for k, m in data["models"].items() if self._valid_model(m)}
         # Entries that are not valid are never used, but they are kept: they may be the only trace of a file.
         self.other_files = {p: e for p, e in data["files"].items() if p not in self.files}
@@ -1098,7 +1117,7 @@ class Library:
         for item in items:
             if self.changed(item):       # what was downloaded belongs to another version
                 part_path(safe_path(self.folder, item["path"])).unlink(missing_ok=True)
-            self.files[item["path"]] = {**item, "done": False}
+            self.files[item["path"]] = {"added": datetime.now().isoformat(timespec="seconds"), **item, "done": False}
         self.save()
 
     def changed(self, item):
@@ -1438,6 +1457,7 @@ def _download(items, config, ask=True, models=None, brief=False):
     for key, record in (models or {}).items():
         library.declined.discard(record.get("family"))
         library.models[key] = {"added": datetime.now().strftime("%Y-%m-%d"), "online": True, **record}
+    library.declined -= {i["path"].split("/")[1] for i in items if i["path"].startswith("software/")}
     library.add(todo)
     progress, errors = Progress(need, len(todo)), 0
     try:
@@ -1640,7 +1660,8 @@ def plan(config, budget, library, refresh=False, software=True):
     """
     left = [budget - library.size()]
     picks = []
-    families = {m.get("family") for m in library.models.values()} | library.declined
+    present = {m.get("family") for m in library.models.values()}
+    families = present | library.declined
     labs = [m.get("lab") for m in library.models.values() if m["kind"] == "chat"]
     kinds = {m.get("kind") for m in library.models.values()}
     roles = {tuple(m["role"])[0] for m in library.models.values() if isinstance(m.get("role"), list) and m["role"]}
@@ -1672,8 +1693,8 @@ def plan(config, budget, library, refresh=False, software=True):
             pick["items"] = [i for i in pick["items"] if not library.is_complete(i)]
             pick["size"] = sum(i["size"] for i in pick["items"])
         # A new version takes the place of an old one, so it does not count as new space.
-        present = {p.split("/")[1] for p in library.files if p.startswith("software/")}
-        software = [{**p, "refresh": p["app"] in present} for p in software if p["items"]]
+        archived = {p.split("/")[1] for p in library.files if p.startswith("software/")}
+        software = [{**p, "refresh": p["app"] in archived} for p in software if p["items"]]
     left[0] -= sum(p["size"] for p in software if not p.get("refresh"))
     tiers = {}
     for gb in TIERS:
@@ -1690,7 +1711,7 @@ def plan(config, budget, library, refresh=False, software=True):
                 raise
             continue
         model["choice"] = choose(model, config, config.memory) or closest(model)
-        if model["choice"] and model["family"] not in families:
+        if model["choice"] and model["family"] not in present:        # a pin wins over having left it out
             take(model, "r_pinned")
     first = best(tiers.get(TIERS[0], []), left[0])
     if first and not library.models:
@@ -1784,7 +1805,8 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
     picks = plan(config, budget, library, refresh)
     current, declined = library.current, set()
     if not picks:
-        prune_software(library, current, budget)
+        if not dry_run:
+            prune_software(library, current, budget)
         print(t("plan_empty", size=human(max(0, budget - library.size()))))
         return not dry_run and bool(library.files)
     while True:
@@ -1806,8 +1828,12 @@ def create(config, budget, ask=True, dry_run=False, refresh=False, remember=True
         declined |= {p["record"]["family"] if p["record"] else p["app"] for n, p in enumerate(picks, 1) if n in numbers}
         picks = [p for n, p in enumerate(picks, 1) if n not in numbers]
         if not picks:
-            print(t("cancelled"))
-            return False
+            if library.files:
+                library = Library(config.folder)
+                library.declined |= declined
+                library.save()
+            print(t("nothing_left"))
+            return bool(library.files)
     # The space is checked before anything is written.
     library = Library(config.folder)
     picks = place(picks, library)
@@ -1914,6 +1940,8 @@ def renew(config, budget, ask):
         print("\n" + (t("adding", n=names["new"], size=human(pick["size"])) if fits else
                       t("renewing", size=human(pick["size"]), **names)))
         if ask and not yes(t("confirm"), default=True):
+            library.declined.add(pick["record"]["family"])
+            library.save()
             continue
         if not fits:
             pick = {**pick, "record": {**pick["record"], "replaces": key}}
@@ -2511,7 +2539,8 @@ def prune_software(library, current, budget):
     one for the same system is complete. The version before the latest also stays, if it fits.
     """
     def order(group):
-        return [int(n) for n in re.findall(r"\d+", group.split("/")[2])]
+        added = [str(e.get("added", "")) for p, e in library.files.items() if software_group(p) == group]
+        return max(added, default=""), [int(n) for n in re.findall(r"\d+", group.split("/")[2])]
     latest, archived = {}, {}
     for item in current:
         entry = library.files.get(item["path"])
@@ -2792,6 +2821,8 @@ def print_archive(library):
         state = next((x for x in ("missing", "partial") if x in states), "complete")
         print(f" {number:>2}  {human(sum(library.files[p]['size'] for p in files if p in library.files)):>9}  {t(state):<13} "
               f"{clean(name)} {dim(clean(version))} {yellow(note) if note else ''}")
+    if library.declined:
+        print("\n" + dim(t("not_proposed", n=clean(", ".join(sorted(library.declined))))))
     return [r[0] for r in rows]
 
 
@@ -2810,11 +2841,13 @@ def menu_archive(config):
     elif yes(t("sure", n=", ".join(clean(keys[n - 1]) for n in numbers))):
         with lock(config.folder):
             library = Library(config.folder)
-            for key in (keys[n - 1] for n in numbers):
-                library.declined.add(library.models[key].get("family", "") if key in library.models else
-                                     key.split("/")[1] if key.startswith("software/") else "")
-            library.declined.discard("")
-            library.delete([keys[n - 1] for n in numbers])
+            chosen = [keys[n - 1] for n in numbers]
+            library.declined |= {library.models[k]["family"] for k in chosen if library.models.get(k, {}).get("family")}
+            library.delete(chosen)
+            # An app is only left out when none of its versions remains.
+            library.declined |= ({k.split("/")[1] for k in chosen if k.startswith("software/")}
+                                 - {p.split("/")[1] for p in library.files if p.startswith("software/")})
+            library.save()
             write_index(library)
         print(green(t("deleted")))
 
@@ -3091,13 +3124,13 @@ def windows_task(command):
 
 def auto_run(config):
     """What the weekly task does: finish what was left, then update. The result is kept for the menu."""
-    def note(good):
+    def note(good, running=False):
         state = auto_state()
         if state:                   # it may have been turned off meanwhile
-            write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good})
+            write_json(auto_path("auto.json"), {**state, "last": datetime.now().strftime("%Y-%m-%d"), "ok": good, "running": running})
 
     good = False
-    note(False)                     # in case it is interrupted
+    note(False, running=True)
     with open(auto_path("auto.log"), "w", encoding="utf-8") as log, \
             contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         print(datetime.now().strftime("%Y-%m-%d %H:%M"))
@@ -3121,6 +3154,8 @@ def auto_text():
         return dim(t("auto_none"))
     if "ok" not in state:
         return dim(t("auto_never"))
+    if state.get("running"):
+        return dim(t("auto_running", d=state.get("last")))
     return dim(t("auto_good", d=state.get("last"))) if state["ok"] else yellow(
         t("auto_bad", d=state.get("last"), f=auto_path("auto.log")))
 
