@@ -85,7 +85,7 @@ Use a disk formatted as exFAT, NTFS, APFS or ext4. FAT32 cannot hold files over 
 
 There is no fixed list. It asks Hugging Face for the GGUF models of a few known publishers and spreads the space among sizes of computer (8 to 512 GB of memory), starting with yours, plus models for writing code, searching documents and transcribing speech. Within each group it looks at recent downloads and date, and it favors variety between the labs that make them.
 
-It also saves models too large for your computer, if they fit on the disk, because you may have a better one later. If you prefer only what your computer can run, or mostly models for writing code, choose it when creating the archive.
+It also saves models too large for your computer, if they fit on the disk, because you may have a better one later. If you prefer only what your computer can run, or models for writing code, choose it when creating the archive. There are few dedicated code models and most need 32 GB of memory or more, so that choice adds some general ones your computer can run and may leave space unused.
 
 This is a filter by popularity and size. It does not test how good the models are. You can leave out any of them, pin the ones you want, or add others by hand.
 
@@ -119,7 +119,7 @@ Change them in the menu or with `config KEY VALUE`:
 | `folder` | `~/open-weights-archive` | where the archive is |
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` detects it (video memory, with an NVIDIA card) |
-| `focus` | `varied` | `varied` (computers of every size), `mine` (only what this one can run), `code` (mostly for writing code) |
+| `focus` | `varied` | `varied` (computers of every size), `mine` (only what this one can run), `code` (for writing code) |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | models per list |
 | `speed_limit` | `0` | MB per second for downloads; `0` means no limit |

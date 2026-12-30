@@ -85,7 +85,7 @@ Usa un disco en formato exFAT, NTFS, APFS o ext4. FAT32 no admite ficheros de m�
 
 No hay una lista fija. Pide a Hugging Face los modelos GGUF de unos pocos publicadores conocidos y reparte el espacio entre tamaños de equipo (de 8 a 512 GB de memoria), empezando por el tuyo, más modelos para programar, buscar en documentos y transcribir voz. Dentro de cada grupo mira las descargas recientes y la fecha, y favorece la variedad entre los laboratorios que los crean.
 
-También guarda modelos demasiado grandes para tu equipo, si caben en el disco, porque quizá más adelante tengas uno mejor. Si prefieres solo lo que mueve tu equipo, o sobre todo modelos para programar, elígelo al crear el archivo.
+También guarda modelos demasiado grandes para tu equipo, si caben en el disco, porque quizá más adelante tengas uno mejor. Si prefieres solo lo que mueve tu equipo, o modelos para programar, elígelo al crear el archivo. Hay pocos modelos específicos para código y la mayoría piden 32 GB de memoria o más, así que esa opción añade algunos generales que mueva tu equipo y puede dejar espacio sin usar.
 
 Es un filtro por popularidad y tamaño. No prueba lo buenos que son los modelos. Puedes dejar fuera cualquiera, fijar los que quieras o añadir otros a mano.
 
@@ -119,7 +119,7 @@ Se cambian en el menú o con `config CLAVE VALOR`:
 | `folder` | `~/open-weights-archive` | dónde está el archivo |
 | `language` | `auto` | `auto`, `en`, `es` |
 | `memory_gb` | `0` | `0` la detecta (la de vídeo, con una tarjeta NVIDIA) |
-| `focus` | `varied` | `varied` (equipos de todos los tamaños), `mine` (solo lo que mueve este), `code` (sobre todo para programar) |
+| `focus` | `varied` | `varied` (equipos de todos los tamaños), `mine` (solo lo que mueve este), `code` (para programar) |
 | `quality` | `balanced` | `compact`, `balanced`, `high` |
 | `results` | `8` | modelos por lista |
 | `speed_limit` | `0` | MB por segundo al descargar; `0` es sin límite |
