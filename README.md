@@ -61,14 +61,15 @@ You choose how much to keep:
 
 It keeps software for your type of computer, or for Windows, macOS and Linux. vLLM and MLX are kept with Python and every package they need, and only if you also keep original weights, which is what they run. `START-HERE.html` explains how to install and connect each program without internet.
 
-Apps that download their engine the first time you open them are left out, because they would not work from the archive. Software may take up to a quarter of the space.
+Apps known to download their engine the first time you open them are left out, because they would not work from the archive. A new archive gives software at most a quarter of the space; keeping the previous version of each app can take more.
 
 ## Automatic updates
 
 *Automatic updates* adds a weekly task to your system (launchd, systemd or Task Scheduler), without administrator rights. It finishes pending downloads, tells you which models were withdrawn, and brings new models and new versions of the software. The menu shows how the last run went.
 
 - **Software:** the new version is added and the previous one stays if it fits. Older ones are deleted.
-- **Models:** new ones are added while there is space. When it is full you choose: keep everything, or replace superseded models with newer ones of the same size group. A model is only deleted once the new one is complete and checked. Models that were withdrawn, pinned or added by hand are never replaced.
+- **Models:** new ones are added while there is space. When it is full you choose: keep everything, or replace superseded models with newer ones of the same size group. A model is only deleted once the new one is complete and checked, so both must fit on the disk for a while, and only if anyone can still download it. Models pinned or added by hand are never replaced.
+- **What you leave out** of a proposal, or delete, is not proposed again.
 
 ![Menu of an existing archive](docs/menu.en.svg)
 
@@ -141,6 +142,7 @@ For repositories that need permission, accept their terms on Hugging Face and se
 - The software in the archive will age with your operating system. Update it from time to time.
 - LM Studio and the NVIDIA driver for Windows are published without a checksum. The archive records the one of the file it received.
 - To list the packages of vLLM and MLX it downloads and runs [uv](https://github.com/astral-sh/uv), kept outside the archive.
+- Not tested: vLLM and CUDA on an actual NVIDIA card, and the desktop apps without internet on Windows and Linux.
 - Do not change the same archive from two computers at once.
 - Checksums show that a file is what was published, not that it is safe or good.
 - Each model has its own license, which still applies to your copy. Read it before using a model commercially or sharing it.
