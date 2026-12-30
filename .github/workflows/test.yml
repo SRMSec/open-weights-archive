@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "try-*"]
   pull_request:
   schedule:
     - cron: "17 6 * * 1"   # weekly: detects changes in Hugging Face or in the releases
@@ -50,9 +50,29 @@ jobs:
         with:
           python-version: "3.14"
       - run: python openweights.py config keep_free_gb 0
-      - run: python openweights.py create 500GB --dry-run
+      - name: Every app can still be found
+        shell: bash
+        run: |
+          python openweights.py create 2TB --dry-run --originals --software all --systems all 2>&1 | tee plan.txt
+          ! grep -q "is not included" plan.txt
       - run: python openweights.py software llamacpp --yes --folder archive
       - run: python openweights.py get unsloth/Qwen3.5-0.8B-GGUF --quality compact --yes --folder archive
       - run: python openweights.py verify --folder archive
       - run: python archive/openweights.py test
         timeout-minutes: 8
+      - name: The weekly task runs and can be removed
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          python openweights.py auto on --folder archive
+          case "$RUNNER_OS" in
+            macOS) launchctl kickstart "gui/$(id -u)/io.github.open-weights-archive" ;;
+            Linux) systemctl --user start open-weights-archive.service ;;
+            Windows) MSYS_NO_PATHCONV=1 schtasks /run /tn open-weights-archive ;;
+          esac
+          until python openweights.py auto status | tee status.txt | grep -q "last run\|did not finish"; do sleep 5; done
+          cat status.txt
+          grep -q "last run" status.txt
+          python openweights.py verify --folder archive
+          python openweights.py auto off
+          python openweights.py auto status | grep -q "off"

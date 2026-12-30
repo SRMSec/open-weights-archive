@@ -27,6 +27,10 @@ python3 openweights.py
 
 On Windows, use `py openweights.py`. The menu is in English or Spanish, depending on your system. Choose *Create my archive*, say where and how much space, and remove what you do not want from the proposal. If a download is interrupted, open the script again and choose *Resume*.
 
+![Questions the script asks before proposing a collection](docs/setup.en.svg)
+
+![Proposed collection of models and software](docs/plan.en.svg)
+
 ## What you get
 
 A folder, or an external disk, that explains itself:
@@ -35,15 +39,44 @@ A folder, or an external disk, that explains itself:
 |---|---|
 | `START-HERE.html` | what you have and how to use it, with or without Python |
 | `models/` | the models, with their licenses and model cards |
-| `software/` | llama.cpp for Windows, Linux and Macs with Apple chips, and Jan for your system |
+| `software/` | the programs to run them, for the computers you choose |
 | `SHA256SUMS` | checksums, which standard tools can read |
 | `openweights.py` | this script, so the folder does not depend on this page |
+
+## Software
+
+You choose how much to keep:
+
+- **Everything**, as a backup, with alternatives of each kind.
+- **Only what your models need**, with an alternative. This is the default.
+- **Nothing.**
+
+| | |
+|---|---|
+| Run models | llama.cpp (also with CUDA), llamafile, Ollama, KoboldCpp, vLLM, MLX LM |
+| Desktop chat | Jan, LM Studio |
+| Your documents | AnythingLLM |
+| Coding agents | Pi, OpenCode |
+| Drivers | NVIDIA, Visual C++ Runtime |
+
+It keeps software for your type of computer, or for Windows, macOS and Linux. vLLM and MLX are kept with Python and every package they need, and only if you also keep original weights, which is what they run. `START-HERE.html` explains how to install and connect each program without internet.
+
+Apps that download their engine the first time you open them are left out, because they would not work from the archive. Software may take up to a quarter of the space.
+
+## Automatic updates
+
+*Automatic updates* adds a weekly task to your system (launchd, systemd or Task Scheduler), without administrator rights. It finishes pending downloads, tells you which models were withdrawn, and brings new models and new versions of the software. The menu shows how the last run went.
+
+- **Software:** the new version is added and the previous one stays if it fits. Older ones are deleted.
+- **Models:** new ones are added while there is space. When it is full you choose: keep everything, or replace superseded models with newer ones of the same size group. A model is only deleted once the new one is complete and checked. Models that were withdrawn, pinned or added by hand are never replaced.
+
+![Menu of an existing archive](docs/menu.en.svg)
 
 ## Keeping it safe
 
 - **Test it.** *Check my archive* can start a model using only what is in the folder and ask it something. It is better to find a problem while you can still download.
 - **Make a second copy.** *Second copy* copies the archive to another disk. If a file is damaged later, it can be recovered from there, even if it is no longer online.
-- **Update it.** *Update my archive* tells you which of your models have been withdrawn from Hugging Face and proposes new ones. It does not replace or delete what you have, and it does not look for new versions of models you already keep. If you add one again and its files have changed, both versions are kept.
+- **Update it.** *Update my archive* tells you which of your models have been withdrawn from Hugging Face and proposes new ones. It does not delete models unless you turn on `renew`, and it does not look for new versions of models you already keep. If you add one again and its files have changed, both versions are kept.
 
 Use a disk formatted as exFAT, NTFS, APFS or ext4. FAT32 cannot hold files over 4 GB, and the script stops before downloading if it finds one.
 
@@ -62,6 +95,8 @@ This is a filter by popularity and size. It does not test how good the models ar
 ```
 python3 openweights.py create 500GB --dry-run     # only show the proposal
 python3 openweights.py create 500GB --folder /path/to/disk
+python3 openweights.py create 2TB --software all --systems all
+python3 openweights.py auto on                    # update every week
 python3 openweights.py update --yes               # suitable for a scheduled task
 python3 openweights.py verify
 python3 openweights.py test
@@ -90,8 +125,9 @@ Change them in the menu or with `config KEY VALUE`:
 | `max_age_months` | `12` | hides older chat models |
 | `publishers` | `unsloth, ggml-org, lmstudio-community` | in order of preference |
 | `pinned` | | repositories always included |
+| `software` | `needed` | `all`, `needed`, `none` |
+| `renew` | `no` | replace superseded models when updating |
 | `systems` | `this` | systems to keep apps for: `this`, `all`, or names such as `windows-x64` |
-| `apps` | `llamacpp, jan` | also `ollama`, `koboldcpp`, `unsloth`, `anythingllm`, `opencode`, `llamaswap` |
 | `originals` | `no` | also keep original weights, for conversion or fine-tuning |
 | `exclude` | `uncensored, abliterated, heretic, medical` | hides models with these words in the name or tags |
 
@@ -99,10 +135,12 @@ For repositories that need permission, accept their terms on Hugging Face and se
 
 ## Limits
 
-- It depends on Hugging Face and GitHub to create and update the archive, but not to use it.
+- It depends on Hugging Face, GitHub and the sites that publish each program to create and update the archive, but not to use it.
 - GGUF files, plus original weights if you ask for them. No image or video generation models.
-- llama.cpp does not publish a build for Macs with Intel chips. There, use Jan to open the models.
+- llama.cpp does not publish a build for Macs with Intel chips. There, use llamafile or Jan.
 - The software in the archive will age with your operating system. Update it from time to time.
+- LM Studio and the NVIDIA driver for Windows are published without a checksum. The archive records the one of the file it received.
+- To list the packages of vLLM and MLX it downloads and runs [uv](https://github.com/astral-sh/uv), kept outside the archive.
 - Do not change the same archive from two computers at once.
 - Checksums show that a file is what was published, not that it is safe or good.
 - Each model has its own license, which still applies to your copy. Read it before using a model commercially or sharing it.

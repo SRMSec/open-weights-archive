@@ -27,6 +27,10 @@ python3 openweights.py
 
 En Windows, usa `py openweights.py`. El menú sale en español o en inglés según tu sistema. Elige *Crear mi archivo*, di dónde y cuánto espacio, y quita de la propuesta lo que no quieras. Si se corta una descarga, vuelve a abrir el script y elige *Reanudar*.
 
+![Preguntas que hace el script antes de proponer una colección](docs/setup.es.svg)
+
+![Colección propuesta de modelos y software](docs/plan.es.svg)
+
 ## Qué obtienes
 
 Una carpeta, o un disco externo, que se explica sola:
@@ -35,15 +39,44 @@ Una carpeta, o un disco externo, que se explica sola:
 |---|---|
 | `START-HERE.html` | qué tienes y cómo usarlo, con o sin Python |
 | `models/` | los modelos, con sus licencias y fichas |
-| `software/` | llama.cpp para Windows, Linux y Mac con chip de Apple, y Jan para tu sistema |
+| `software/` | los programas para ejecutarlos, para los ordenadores que elijas |
 | `SHA256SUMS` | sumas de comprobación, que leen las herramientas habituales |
 | `openweights.py` | este script, para que la carpeta no dependa de esta página |
+
+## Software
+
+Tú eliges cuánto guardar:
+
+- **Todo**, como copia de seguridad, con alternativas de cada tipo.
+- **Solo lo que necesitan tus modelos**, con alguna alternativa. Es lo que viene por defecto.
+- **Nada.**
+
+| | |
+|---|---|
+| Ejecutar modelos | llama.cpp (también con CUDA), llamafile, Ollama, KoboldCpp, vLLM, MLX LM |
+| Chat de escritorio | Jan, LM Studio |
+| Tus documentos | AnythingLLM |
+| Agentes de código | Pi, OpenCode |
+| Controladores | NVIDIA, Visual C++ Runtime |
+
+Guarda el software para tu tipo de ordenador, o para Windows, macOS y Linux. vLLM y MLX se guardan con Python y todos los paquetes que necesitan, y solo si guardas también los pesos originales, que son los que usan. `START-HERE.html` explica cómo instalar y conectar cada programa sin internet.
+
+Las apps que descargan su motor al abrirlas por primera vez se quedan fuera, porque no funcionarían desde el archivo. El software puede ocupar como mucho una cuarta parte del espacio.
+
+## Actualización automática
+
+*Actualización automática* añade una tarea semanal a tu sistema (launchd, systemd o el Programador de tareas), sin permisos de administrador. Termina las descargas pendientes, avisa de los modelos retirados y trae modelos nuevos y versiones nuevas del software. El menú muestra cómo fue la última vez.
+
+- **Software:** se añade la versión nueva y la anterior se queda si cabe. Las más antiguas se borran.
+- **Modelos:** se añaden nuevos mientras haya espacio. Cuando se llena, tú eliges: conservarlo todo, o sustituir los modelos superados por otros más nuevos del mismo grupo de tamaño. Un modelo solo se borra cuando el nuevo está completo y comprobado. Los retirados, los fijados y los añadidos a mano nunca se sustituyen.
+
+![Menú de un archivo ya creado](docs/menu.es.svg)
 
 ## Cómo mantenerlo a salvo
 
 - **Pruébalo.** *Comprobar mi archivo* puede arrancar un modelo usando solo lo que hay en la carpeta y preguntarle algo. Es mejor descubrir un problema mientras todavía puedes descargar.
 - **Haz una segunda copia.** *Segunda copia* copia el archivo a otro disco. Si más adelante se daña un fichero, se puede recuperar desde ahí aunque ya no esté en internet.
-- **Actualízalo.** *Actualizar mi archivo* te dice cuáles de tus modelos se han retirado de Hugging Face y propone otros nuevos. No sustituye ni borra lo que tienes, ni busca versiones nuevas de los modelos que ya guardas. Si añades otra vez uno y sus ficheros han cambiado, se conservan las dos versiones.
+- **Actualízalo.** *Actualizar mi archivo* te dice cuáles de tus modelos se han retirado de Hugging Face y propone otros nuevos. No borra modelos salvo que actives `renew`, ni busca versiones nuevas de los modelos que ya guardas. Si añades otra vez uno y sus ficheros han cambiado, se conservan las dos versiones.
 
 Usa un disco en formato exFAT, NTFS, APFS o ext4. FAT32 no admite ficheros de más de 4 GB, y el script se detiene antes de descargar si detecta uno.
 
@@ -62,6 +95,8 @@ Es un filtro por popularidad y tamaño. No prueba lo buenos que son los modelos.
 ```
 python3 openweights.py create 500GB --dry-run     # solo muestra la propuesta
 python3 openweights.py create 500GB --folder /ruta/al/disco
+python3 openweights.py create 2TB --software all --systems all
+python3 openweights.py auto on                    # actualizar cada semana
 python3 openweights.py update --yes               # sirve para una tarea programada
 python3 openweights.py verify
 python3 openweights.py test
@@ -90,8 +125,9 @@ Se cambian en el menú o con `config CLAVE VALOR`:
 | `max_age_months` | `12` | oculta modelos de chat más antiguos |
 | `publishers` | `unsloth, ggml-org, lmstudio-community` | por orden de preferencia |
 | `pinned` | | repositorios que siempre se incluyen |
+| `software` | `needed` | `all` (todo), `needed` (lo necesario), `none` (nada) |
+| `renew` | `no` | sustituye modelos superados al actualizar |
 | `systems` | `this` | sistemas para los que guardar aplicaciones: `this`, `all` o nombres como `windows-x64` |
-| `apps` | `llamacpp, jan` | también `ollama`, `koboldcpp`, `unsloth`, `anythingllm`, `opencode`, `llamaswap` |
 | `originals` | `no` | guarda también los pesos originales, para convertir o ajustar |
 | `exclude` | `uncensored, abliterated, heretic, medical` | oculta modelos con estas palabras en el nombre o las etiquetas |
 
@@ -99,10 +135,12 @@ Para repositorios que piden permiso, acepta sus condiciones en Hugging Face y de
 
 ## Límites
 
-- Depende de Hugging Face y GitHub para crear y actualizar el archivo, pero no para usarlo.
+- Depende de Hugging Face, GitHub y las páginas que publican cada programa para crear y actualizar el archivo, pero no para usarlo.
 - Ficheros GGUF, más los pesos originales si los pides. Sin modelos para generar imágenes o vídeo.
-- llama.cpp no publica una versión para Mac con chip Intel. Ahí, usa Jan para abrir los modelos.
+- llama.cpp no publica una versión para Mac con chip Intel. Ahí, usa llamafile o Jan.
 - El software del archivo envejecerá respecto a tu sistema operativo. Actualízalo de vez en cuando.
+- LM Studio y el controlador de NVIDIA para Windows se publican sin suma de comprobación. El archivo anota la del fichero que recibió.
+- Para saber qué paquetes necesitan vLLM y MLX descarga y ejecuta [uv](https://github.com/astral-sh/uv), que se guarda fuera del archivo.
 - No modifiques el mismo archivo desde dos ordenadores a la vez.
 - Las sumas de comprobación indican que un fichero es el que se publicó, no que sea seguro ni bueno.
 - Cada modelo tiene su licencia, que sigue aplicándose a tu copia. Léela antes de usarlo comercialmente o compartirlo.
